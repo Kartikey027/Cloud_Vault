@@ -7,7 +7,7 @@
 PROJECT: CloudVault
 CURRENT PHASE: 7 — Sharing and permissions (Phases 0–7 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: 18cc645 (CI green: 180 tests in both database modes)
+LAST VERIFIED COMMIT: ce14870 (CI green: 180 tests in both database modes)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -107,11 +107,11 @@ run locally. Verification happened in GitHub Actions (workflow `CI`).
 
 | Command (run by CI) | Commit | `CLOUDVAULT_TEST_DB` | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | `18cc645` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 180 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | `18cc645` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 180 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `ce14870` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 180 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `ce14870` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 180 run, 0 failures, 0 errors, 0 skipped |
 
 Reports are the `backend-test-report (<mode>)` check runs on the commit (testcontainers
-`146185202019`, embedded `146184873018`). To reproduce locally: `cd backend && mvn verify`
+`146189160280`, embedded `146188960160`). To reproduce locally: `cd backend && mvn verify`
 (auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
 Redis tests are then skipped, so use Docker to reproduce the counts above.
 
@@ -129,9 +129,12 @@ Commits of this phase: `7b617e6` (implementation), `a204241` (test compile error
 share was retired after the insert, so the partial unique index still saw it as live), `1b2899b`
 (a Java text block strips the trailing space, so the composed SQL read `ANDs.revoked_at`),
 `ca2a745` (a test assumed a second page where there was one item), `18cc645` (each cached test
-context held ten connections, which exhausted the container's limit). Every commit before
-`18cc645` was red and was fixed; see `git log`. The commit that updates this file changes
-documentation only.
+context held ten connections, which exhausted the container's limit), `b752d82` (documentation
+handoff), `ce14870` (the handoff commit was red on the embedded leg: `RateLimitIT` expected `429`
+and got `200` with a one-minute window, so every rate-limit test now uses an hour-long window, the
+test profile allows a 2 s Redis command timeout and the CI report shows limiter warnings). Every
+commit before `ce14870` was red and was fixed; see `git log`. The commit that updates this file
+changes documentation only.
 
 ## Known bugs / risks
 
@@ -158,7 +161,9 @@ documentation only.
 - **Rate limits are per remote address for anonymous callers.** Behind a reverse proxy every
   caller shares the proxy's address until forwarded headers are trusted (Phase 14); this also
   applies to the `share-link` scope.
-- **A burst can reach twice the configured limit across a window boundary** (fixed windows).
+- **A burst can reach twice the configured limit across a window boundary** (fixed windows). A
+  fixed window can also end between two requests of the same test, which is why the rate-limit
+  tests use an hour-long window and the `test` profile allows a 2 s Redis command timeout.
 - **Stale cache generations are never deleted.** They expire by TTL, so a user who mutates
   constantly can leave a few generations of pages in Redis for up to 30 s.
 - **S3Mock does not enforce presigned URLs** (signature, expiry, HTTP verb) and implements no
