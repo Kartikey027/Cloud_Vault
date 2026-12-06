@@ -120,8 +120,11 @@ public class ShareService {
           throw ApiException.conflict(
               "share.already_exists", "This item is already shared with that user.");
         }
-        // Expired but never revoked: retire the row so the new share can take its place.
+        // Expired but never revoked: retire the row so the new share can take its place. The
+        // update is flushed first, because Hibernate would otherwise insert before updating and
+        // the partial unique index would still see the old row as live.
         existing.revoke(now);
+        shares.flush();
       }
     }
 

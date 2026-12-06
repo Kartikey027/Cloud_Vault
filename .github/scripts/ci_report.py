@@ -16,6 +16,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -88,6 +89,43 @@ def maven_error_lines(log: str) -> list[str]:
     return lines
 
 
+STACK_LINE = re.compile(
+    r"^(\s+at [\w.$]+\(|Caused by:|\s*\.\.\. \d+ more"
+    r"|\s*(org|java|jakarta|javax|tools|com|net)\.[\w.$]+(Exception|Error|Throwable))"
+)
+REQUEST_ID = re.compile(r"\[cloudvault,[^\]]*\]")
+
+
+def server_error_blocks(log: str, max_blocks: int = 6, max_lines: int = 40) -> list[str]:
+    """Application ERROR lines with their stack traces, de-duplicated by exception."""
+    lines = log.splitlines()
+    blocks: list[str] = []
+    seen: set[str] = set()
+    index = 0
+    while index < len(lines) and len(blocks) < max_blocks:
+        line = lines[index].rstrip()
+        # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
+        # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
+        if not re.search(r"(?:^|\s)(ERROR|FATAL)\s", line):
+            index += 1
+            continue
+        block = [line]
+        index += 1
+        while index < len(lines) and len(block) < max_lines:
+            following = lines[index].rstrip()
+            if not STACK_LINE.match(following):
+                break
+            block.append(following)
+            index += 1
+        key = REQUEST_ID.sub("[cloudvault]", block[0])
+        if key in seen:
+            continue
+        seen.add(key)
+        # The same failure repeats on every request; one full trace per kind is enough.
+        blocks.append("\n".join([block[0], *block[1:]]))
+    return blocks
+
+
 def truncate(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -121,6 +159,11 @@ def build_report(
                 parts.append("```\n" + failure["message"] + "\n```\n")
             if failure["details"]:
                 parts.append("```\n" + failure["details"] + "\n```\n")
+    server_errors = server_error_blocks(log) if not passed else []
+    if server_errors:
+        parts.append("## Server-side errors\n")
+        for block in server_errors:
+            parts.append("```\n" + block + "\n```\n")
     errors = maven_error_lines(log)
     if not passed and errors:
         parts.append("## Maven error lines\n")

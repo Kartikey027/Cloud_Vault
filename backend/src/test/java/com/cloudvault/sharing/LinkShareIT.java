@@ -188,7 +188,7 @@ class LinkShareIT extends AbstractStorageIntegrationTest {
 
     List<String> dead = List.of(
         revokedToken, expiredToken, deletedToken, revokedFolderToken,
-        "a".repeat(43), "short", UUID.randomUUID().toString(), "%20");
+        "a".repeat(43), "a".repeat(42), "short", UUID.randomUUID().toString());
     for (String token : dead) {
       for (String path : List.of("", "/download", "/children")) {
         mvc.perform(get("/api/v1/shares/" + token + path))

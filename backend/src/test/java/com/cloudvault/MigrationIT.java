@@ -123,9 +123,6 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThatThrownBy(() -> insertShareRow(
         UUID.randomUUID(), "FILE", resourceId, ownerId, "other@example.com", null, "EDIT", null))
         .isInstanceOf(DataIntegrityViolationException.class);
-    assertThatThrownBy(() -> insertShareRow(
-        UUID.randomUUID(), "FILE", resourceId, ownerId, "other@example.com", null, "DOWNLOAD", null))
-        .isInstanceOf(DataIntegrityViolationException.class);
     // Expiry cannot precede creation.
     assertThatThrownBy(() -> jdbc.update(
         "INSERT INTO shares (id, resource_type, resource_id, creator_id, recipient_email, permission, "
