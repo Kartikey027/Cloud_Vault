@@ -1,0 +1,46 @@
+# Local development infrastructure for CloudVault.
+#
+#   docker compose -f infra/docker-compose.yml up -d
+#
+# Only the services required by the current phase are defined here. MinIO is
+# added in Phase 4 (object storage adapter) and the backend/frontend images in
+# Phase 14 (deployment).
+name: cloudvault
+
+services:
+  postgres:
+    # PostgreSQL 18 moved PGDATA to /var/lib/postgresql/18/docker and declares
+    # /var/lib/postgresql as its VOLUME, so the parent directory is mounted.
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloudvault}
+      POSTGRES_USER: ${POSTGRES_USER:-cloudvault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-cloudvault}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-cloudvault} -d $${POSTGRES_DB:-cloudvault}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    # Redis holds only disposable coordination state (Phase 6 onwards), so
+    # persistence is disabled for local development.
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

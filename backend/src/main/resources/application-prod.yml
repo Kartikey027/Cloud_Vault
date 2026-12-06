@@ -1,0 +1,28 @@
+# Production profile. Every value below must be supplied by the environment;
+# the application refuses to start otherwise.
+spring:
+  datasource:
+    url: ${CLOUDVAULT_DB_URL}
+    username: ${CLOUDVAULT_DB_USER}
+    password: ${CLOUDVAULT_DB_PASSWORD}
+
+management:
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+
+springdoc:
+  api-docs:
+    enabled: ${CLOUDVAULT_DOCS_ENABLED:false}
+  swagger-ui:
+    enabled: ${CLOUDVAULT_DOCS_ENABLED:false}
+
+cloudvault:
+  security:
+    jwt:
+      secret: ${CLOUDVAULT_JWT_SECRET}
+    refresh-cookie:
+      secure: true
+    cors:
+      allowed-origins: ${CLOUDVAULT_CORS_ALLOWED_ORIGINS:}

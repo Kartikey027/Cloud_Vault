@@ -1,0 +1,14 @@
+# Local development profile (default).
+cloudvault:
+  security:
+    jwt:
+      # Development-only secret. Production must provide CLOUDVAULT_JWT_SECRET.
+      secret: ${CLOUDVAULT_JWT_SECRET:dev-only-insecure-jwt-secret-do-not-use-in-production-0123456789}
+    cors:
+      allowed-origins: ${CLOUDVAULT_CORS_ALLOWED_ORIGINS:http://localhost:5173}
+
+management:
+  endpoint:
+    health:
+      show-details: always
+      show-components: always

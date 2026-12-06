@@ -1,0 +1,26 @@
+# Integration test profile. The datasource is supplied by TestDatabase.
+spring:
+  jpa:
+    show-sql: false
+
+management:
+  endpoint:
+    health:
+      show-details: always
+      show-components: always
+
+logging:
+  level:
+    root: INFO
+    com.cloudvault: INFO
+    org.springframework.security: WARN
+
+cloudvault:
+  security:
+    jwt:
+      secret: test-only-jwt-secret-0123456789-abcdefghijklmnopqrstuvwxyz
+    cors:
+      allowed-origins:
+        - http://localhost:5173
+  quota:
+    default-bytes: 1048576
