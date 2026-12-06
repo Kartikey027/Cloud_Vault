@@ -91,7 +91,8 @@ def maven_error_lines(log: str) -> list[str]:
 
 STACK_LINE = re.compile(
     r"^(\s+at [\w.$]+\(|Caused by:|\s*\.\.\. \d+ more"
-    r"|\s*(org|java|jakarta|javax|tools|com|net)\.[\w.$]+(Exception|Error|Throwable))"
+    r"|\s*(org|java|jakarta|javax|tools|com|net)\.[\w.$]+(Exception|Error|Throwable)"
+    r"|\s*\+ |\s*Suppressed: |^\s*\[CIRCULAR REFERENCE\] )"
 )
 REQUEST_ID = re.compile(r"\[cloudvault,[^\]]*\]")
 
@@ -103,7 +104,7 @@ def server_error_blocks(log: str, max_blocks: int = 6, max_lines: int = 40) -> l
     seen: set[str] = set()
     index = 0
     while index < len(lines) and len(blocks) < max_blocks:
-        line = lines[index].rstrip()
+        line = lines[index].rstrip().replace("\r", "").replace("\u001b[0m", "")
         # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
         # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
         if not re.search(r"(?:^|\s)(ERROR|FATAL)\s", line):
@@ -112,7 +113,9 @@ def server_error_blocks(log: str, max_blocks: int = 6, max_lines: int = 40) -> l
         block = [line]
         index += 1
         while index < len(lines) and len(block) < max_lines:
-            following = lines[index].rstrip()
+            following = (
+                lines[index].rstrip().replace("\r", "").replace("\u001b[0m", "")
+            )
             if not STACK_LINE.match(following):
                 break
             block.append(following)
