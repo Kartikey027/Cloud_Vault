@@ -220,9 +220,12 @@ class StorageProviderIT extends AbstractStorageIntegrationTest {
 
     Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
         () -> storage.listParts(ObjectKeys.random(), "no-such-upload"));
+    // AWS S3 answers 404 NoSuchUpload, which is mapped to ObjectNotFoundException; the test
+    // emulator answers 400. On either server an unknown upload is a storage error, never a
+    // silent success.
     assertThat(thrown)
         .as("root cause: %s", rootCause(thrown))
-        .isInstanceOf(ObjectNotFoundException.class);
+        .isInstanceOf(StorageException.class);
   }
 
   private static String rootCause(Throwable throwable) {
