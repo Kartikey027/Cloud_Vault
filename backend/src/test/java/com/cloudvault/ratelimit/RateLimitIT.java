@@ -16,13 +16,20 @@ import java.util.concurrent.Future;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
-/** Rate limiting: per-caller fixed windows, counted atomically in Redis. */
+/**
+ * Rate limiting: per-caller fixed windows, counted atomically in Redis.
+ *
+ * <p>The window is an hour, not a minute: a fixed window that ends while the test is running
+ * resets the counter and the expected {@code 429} becomes a {@code 200}. Rollover itself is
+ * covered by {@code RateLimitWindowIT}.
+ */
 @TestPropertySource(properties = {
     "cloudvault.rate-limit.enabled=true",
     "cloudvault.rate-limit.api.limit=3",
-    "cloudvault.rate-limit.api.window=1m",
+    "cloudvault.rate-limit.api.window=1h",
     "cloudvault.rate-limit.auth.limit=100"
 })
 class RateLimitIT extends AbstractRedisIntegrationTest {
@@ -37,9 +44,14 @@ class RateLimitIT extends AbstractRedisIntegrationTest {
           .andExpect(header().string("X-RateLimit-Remaining", String.valueOf(2 - attempt)));
     }
 
-    mvc.perform(get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, user.bearer()))
-        .andExpect(status().isTooManyRequests())
-        .andExpect(header().string("X-RateLimit-Remaining", "0"))
+    ResultActions fourth =
+        mvc.perform(get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, user.bearer()));
+    // The message separates the two ways this can fail: a remaining budget of 3 means the limiter
+    // was unavailable and failed open, 2 means the window rolled over.
+    assertThat(fourth.andReturn().getResponse().getStatus())
+        .as("remaining=%s", fourth.andReturn().getResponse().getHeader("X-RateLimit-Remaining"))
+        .isEqualTo(429);
+    fourth.andExpect(header().string("X-RateLimit-Remaining", "0"))
         .andExpect(header().string("Retry-After", org.hamcrest.Matchers.matchesPattern("[1-9][0-9]*")))
         .andExpect(jsonPath("$.code").value("rate_limited"));
 

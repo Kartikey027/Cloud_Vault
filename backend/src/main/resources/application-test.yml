@@ -13,6 +13,10 @@ spring:
     redis:
       # A dedicated database so a test run never touches a developer's Redis.
       database: 1
+      # The production command timeout is 500 ms so that a slow Redis fails open quickly. A shared
+      # CI runner can stall a command for longer than that, which would let a request through the
+      # limiter and break a test that expects 429; the tests use a more generous timeout.
+      timeout: 2s
 
 management:
   endpoint:

@@ -13,7 +13,8 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
     "cloudvault.rate-limit.enabled=true",
     "cloudvault.rate-limit.upload.limit=2",
-    "cloudvault.rate-limit.upload.window=1m",
+    // An hour, so the window cannot end between two requests of this test.
+    "cloudvault.rate-limit.upload.window=1h",
     "cloudvault.rate-limit.upload-part.limit=100",
     "cloudvault.rate-limit.api.limit=100",
     "cloudvault.rate-limit.auth.limit=100"

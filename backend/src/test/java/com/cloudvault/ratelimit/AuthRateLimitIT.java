@@ -18,7 +18,8 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
     "cloudvault.rate-limit.enabled=true",
     "cloudvault.rate-limit.auth.limit=3",
-    "cloudvault.rate-limit.auth.window=1m",
+    // An hour, so the window cannot end between two attempts of this test.
+    "cloudvault.rate-limit.auth.window=1h",
     "cloudvault.rate-limit.api.limit=100"
 })
 class AuthRateLimitIT extends AbstractRedisIntegrationTest {

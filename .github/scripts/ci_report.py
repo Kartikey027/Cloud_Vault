@@ -113,14 +113,17 @@ CONTINUATION = re.compile(
 
 
 def block_rank(block: str) -> int:
-    """0 for startup failures and exceptions with a cause, 1 for request errors, 2 for the rest."""
+    """0 for startup failures and exceptions with a cause, 1 for request errors, 2 for the rest,
+    3 for warnings."""
     if "Application run failed" in block or "Caused by:" in block:
         return 0
+    if re.search(r"(?:^|\s)WARN\s", block):
+        return 3
     return 1 if re.search(r"\[cloudvault,[0-9a-f-]{8,}\]", block) else 2
 
 
 def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> list[str]:
-    """Application ERROR lines with their exceptions, de-duplicated by the first line."""
+    """Application ERROR and WARN records with their exceptions, de-duplicated by first line."""
     lines = [ANSI.sub("", line).rstrip() for line in log.splitlines()]
     blocks: list[str] = []
     seen: set[str] = set()
@@ -129,7 +132,11 @@ def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> 
         line = lines[index]
         # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
         # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
-        if not re.search(r"(?:^|\s)(ERROR|FATAL)\s", line) or NEW_EVENT.match(line) is None:
+        if not re.search(r"(?:^|\s)(ERROR|FATAL|WARN)\s", line) or NEW_EVENT.match(line) is None:
+            index += 1
+            continue
+        # Framework warnings are noise; keep only the application's own.
+        if re.search(r"(?:^|\s)WARN\s", line) and ".cloudvault." not in line:
             index += 1
             continue
         block = [line]

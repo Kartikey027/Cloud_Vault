@@ -19,7 +19,8 @@ import org.springframework.test.web.servlet.MvcResult;
 @TestPropertySource(properties = {
     "cloudvault.rate-limit.enabled=true",
     "cloudvault.rate-limit.share-link.limit=2",
-    "cloudvault.rate-limit.share-link.window=1m",
+    // An hour, so the window cannot end between two requests of this test.
+    "cloudvault.rate-limit.share-link.window=1h",
     "cloudvault.rate-limit.api.limit=100",
     "cloudvault.rate-limit.auth.limit=100"
 })
