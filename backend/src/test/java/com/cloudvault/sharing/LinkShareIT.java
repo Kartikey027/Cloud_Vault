@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /**
  * Link shares are reached without signing in: the token in the path is the only credential. Every
@@ -259,8 +260,8 @@ class LinkShareIT extends AbstractStorageIntegrationTest {
   }
 
   /** The parts of a problem document that do not change between requests. */
-  private List<Object> stableProblem(ResultActions actions) throws Exception {
-    String body = actions.andReturn().getResponse().getContentAsString();
+  private List<Object> stableProblem(MockHttpServletRequestBuilder request) throws Exception {
+    String body = mvc.perform(request).andReturn().getResponse().getContentAsString();
     return List.of(
         JsonPath.read(body, "$.status"),
         JsonPath.read(body, "$.code"),

@@ -193,9 +193,9 @@ class SharePermissionMatrixIT extends AbstractStorageIntegrationTest {
     assertThat(download(fileDownloader, insideFile)).isEqualTo(404);
     assertThat(download(fileDownloader, deepFile)).isEqualTo(404);
     assertThat(download(fileDownloader, privateFile)).isEqualTo(404);
-    assertThat(status(fileDownloader, HttpMethod.GET, "/api/v1/folders/" + shared + "/children"))
+    assertThat(statusOf(fileDownloader, HttpMethod.GET, "/api/v1/folders/" + shared + "/children"))
         .isEqualTo(404);
-    assertThat(status(fileDownloader, HttpMethod.GET, "/api/v1/folders/" + sub + "/children"))
+    assertThat(statusOf(fileDownloader, HttpMethod.GET, "/api/v1/folders/" + sub + "/children"))
         .isEqualTo(404);
     assertThat(itemLabels(getJson(fileDownloader, "/api/v1/search?q=direct")))
         .containsExactly("FILE:direct.bin");
@@ -211,9 +211,9 @@ class SharePermissionMatrixIT extends AbstractStorageIntegrationTest {
     assertThat(download(stranger, deepFile)).isEqualTo(404);
     assertThat(download(stranger, directFile)).isEqualTo(404);
     assertThat(download(stranger, privateFile)).isEqualTo(404);
-    assertThat(status(stranger, HttpMethod.GET, "/api/v1/folders/" + shared + "/children"))
+    assertThat(statusOf(stranger, HttpMethod.GET, "/api/v1/folders/" + shared + "/children"))
         .isEqualTo(404);
-    assertThat(status(stranger, HttpMethod.GET, "/api/v1/folders/" + sub + "/children"))
+    assertThat(statusOf(stranger, HttpMethod.GET, "/api/v1/folders/" + sub + "/children"))
         .isEqualTo(404);
     assertThat(itemLabels(getJson(stranger, "/api/v1/search?q=bin"))).isEmpty();
     assertThat(JsonPath.<List<String>>read(
@@ -262,14 +262,14 @@ class SharePermissionMatrixIT extends AbstractStorageIntegrationTest {
         .content(jsonBody(body)));
   }
 
-  private int status(TestUser actor, HttpMethod method, String uri) throws Exception {
+  private int statusOf(TestUser actor, HttpMethod method, String uri) throws Exception {
     MockHttpServletRequestBuilder request = request(method, uri)
         .header(HttpHeaders.AUTHORIZATION, actor.bearer());
     return mvc.perform(request).andReturn().getResponse().getStatus();
   }
 
   private int download(TestUser actor, UUID fileId) throws Exception {
-    return status(actor, HttpMethod.GET, "/api/v1/files/" + fileId + "/download");
+    return statusOf(actor, HttpMethod.GET, "/api/v1/files/" + fileId + "/download");
   }
 
   /** A recipient may not change, re-share or administer anything that was shared with them. */
