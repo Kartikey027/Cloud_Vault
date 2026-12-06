@@ -1,14 +1,24 @@
 package com.cloudvault.support;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.jayway.jsonpath.JsonPath;
+import jakarta.servlet.http.Cookie;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -19,6 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 public abstract class AbstractIntegrationTest {
+
+  protected static final String PASSWORD = "correct horse battery staple";
+  protected static final String REFRESH_COOKIE = "cv_refresh";
 
   @Autowired
   protected MockMvc mvc;
@@ -43,7 +56,49 @@ public abstract class AbstractIntegrationTest {
     }
   }
 
+  /** A signed-in test user: id, bearer token and the refresh cookie. */
+  protected record TestUser(UUID id, String email, String accessToken, Cookie refreshCookie) {
+    public String bearer() {
+      return "Bearer " + accessToken;
+    }
+  }
+
   protected String jsonBody(Object value) {
     return json.writeValueAsString(value);
+  }
+
+  /** Builds a JSON body from key/value pairs; unlike {@code Map.of} it accepts null values. */
+  protected static Map<String, Object> body(Object... keyValues) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    for (int index = 0; index < keyValues.length; index += 2) {
+      map.put((String) keyValues[index], keyValues[index + 1]);
+    }
+    return map;
+  }
+
+  protected void register(String email, String password) throws Exception {
+    mvc.perform(post("/api/v1/auth/register")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(jsonBody(body("email", email, "password", password))))
+        .andExpect(status().isCreated());
+  }
+
+  protected TestUser login(String email, String password) throws Exception {
+    MvcResult result = mvc.perform(post("/api/v1/auth/login")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(jsonBody(body("email", email, "password", password))))
+        .andExpect(status().isOk())
+        .andReturn();
+    String responseBody = result.getResponse().getContentAsString();
+    return new TestUser(
+        UUID.fromString(JsonPath.read(responseBody, "$.user.id")),
+        email,
+        JsonPath.read(responseBody, "$.accessToken"),
+        result.getResponse().getCookie(REFRESH_COOKIE));
+  }
+
+  protected TestUser registerAndLogin(String email) throws Exception {
+    register(email, PASSWORD);
+    return login(email, PASSWORD);
   }
 }
