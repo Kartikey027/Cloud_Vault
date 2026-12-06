@@ -50,7 +50,10 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(HttpMessageNotReadableException.class)
   public ProblemDetail handleUnreadableBody(
       HttpMessageNotReadableException exception, HttpServletRequest request) {
-    log.debug("Rejected unreadable request body on {}", request.getRequestURI(), exception);
+    log.debug(
+        "Rejected unreadable request body on {}",
+        RequestPaths.redact(request.getRequestURI()),
+        exception);
     return ProblemDetails.create(
         HttpStatus.BAD_REQUEST,
         "invalid_json",
@@ -107,7 +110,10 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(DataIntegrityViolationException.class)
   public ProblemDetail handleIntegrityViolation(
       DataIntegrityViolationException exception, HttpServletRequest request) {
-    log.warn("Integrity violation on {}: {}", request.getRequestURI(), exception.getMostSpecificCause().getMessage());
+    log.warn(
+        "Integrity violation on {}: {}",
+        RequestPaths.redact(request.getRequestURI()),
+        exception.getMostSpecificCause().getMessage());
     return ProblemDetails.create(
         HttpStatus.CONFLICT,
         "conflict",
@@ -117,7 +123,11 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(Exception.class)
   public ProblemDetail handleUnexpected(Exception exception, HttpServletRequest request) {
-    log.error("Unhandled exception on {} {}", request.getMethod(), request.getRequestURI(), exception);
+    log.error(
+        "Unhandled exception on {} {}",
+        request.getMethod(),
+        RequestPaths.redact(request.getRequestURI()),
+        exception);
     return ProblemDetails.create(
         HttpStatus.INTERNAL_SERVER_ERROR,
         "internal_error",

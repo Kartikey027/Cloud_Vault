@@ -19,6 +19,11 @@ class RateLimitInterceptorTest {
     assertThat(scope("GET", "/api/v1/uploads/8f1c")).isEqualTo("upload");
     assertThat(scope("GET", "/api/v1/me")).isEqualTo("api");
     assertThat(scope("GET", "/api/v1/folders/root/children")).isEqualTo("api");
+    assertThat(scope("POST", "/api/v1/shares")).isEqualTo("api");
+    assertThat(scope("GET", "/api/v1/shares/received")).isEqualTo("api");
+    // No security context in this test, so these are anonymous link calls.
+    assertThat(scope("GET", "/api/v1/shares/" + "a".repeat(43))).isEqualTo("share-link");
+    assertThat(scope("GET", "/api/v1/shares/" + "a".repeat(43) + "/download")).isEqualTo("share-link");
   }
 
   @Test

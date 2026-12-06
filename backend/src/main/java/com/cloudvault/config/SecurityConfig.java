@@ -18,8 +18,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 /**
  * Stateless bearer-token security (ADR-001).
  *
- * <p>Everything is closed by default. Only the sign-in endpoints, the health probes and the OpenAPI
- * document are public; every other route needs a valid access token. CSRF is disabled because the
+ * <p>Everything is closed by default. Only the sign-in endpoints, the health probes, the OpenAPI
+ * document and the share-link endpoints are public; every other route needs a valid access token. CSRF is disabled because the
  * API authenticates with the {@code Authorization} header rather than a cookie; the two endpoints
  * that do read a cookie are protected by {@code SameSite} and the CORS allowlist.
  */
@@ -43,6 +43,18 @@ public class SecurityConfig {
       "/api/v1/auth/logout"
   };
 
+  /**
+   * The public link surface (Phase 7): a link token is the only credential these routes need.
+   * Every other {@code /api/v1/shares} route, including the literal {@code /received}, still
+   * needs an access token, so that one is matched first.
+   */
+  static final String[] PUBLIC_SHARE_GET_PATHS = {
+      "/api/v1/shares/*",
+      "/api/v1/shares/*/download",
+      "/api/v1/shares/*/children",
+      "/api/v1/shares/*/files/*/download"
+  };
+
   @Bean
   public SecurityFilterChain securityFilterChain(
       HttpSecurity http,
@@ -57,6 +69,8 @@ public class SecurityConfig {
         .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .authorizeHttpRequests(requests -> requests
             .requestMatchers(HttpMethod.POST, PUBLIC_POST_PATHS).permitAll()
+            .requestMatchers(HttpMethod.GET, "/api/v1/shares/received").authenticated()
+            .requestMatchers(HttpMethod.GET, PUBLIC_SHARE_GET_PATHS).permitAll()
             .requestMatchers(PUBLIC_PATHS).permitAll()
             .anyRequest().authenticated())
         .oauth2ResourceServer(oauth2 -> oauth2

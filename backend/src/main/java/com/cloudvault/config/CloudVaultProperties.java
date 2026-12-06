@@ -22,7 +22,8 @@ public record CloudVaultProperties(
     @NotNull @Valid Storage storage,
     @NotNull @Valid Upload upload,
     @NotNull @Valid Cache cache,
-    @NotNull @Valid RateLimit rateLimit) {
+    @NotNull @Valid RateLimit rateLimit,
+    @NotNull @Valid Share share) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -91,15 +92,24 @@ public record CloudVaultProperties(
 
   /**
    * Rate limiting (Phase 6). Each policy is a fixed window per caller: {@code limit} requests per
-   * {@code window}. {@code api} covers every authenticated endpoint that has no narrower policy.
+   * {@code window}. {@code api} covers every authenticated endpoint that has no narrower policy;
+   * {@code shareLink} covers the public link endpoints, which are called without a token.
    */
   public record RateLimit(
       boolean enabled,
       @NotNull @Valid Policy api,
       @NotNull @Valid Policy auth,
       @NotNull @Valid Policy upload,
-      @NotNull @Valid Policy uploadPart) {
+      @NotNull @Valid Policy uploadPart,
+      @NotNull @Valid Policy shareLink) {
 
     public record Policy(@Positive int limit, @NotNull Duration window) {}
   }
+
+  /**
+   * Sharing (Phase 7). A link share gets {@code defaultLinkTtl} when the creator gives no
+   * expiry; a share with a user never expires unless it is given one. No share may live longer
+   * than {@code maxTtl}.
+   */
+  public record Share(@NotNull Duration defaultLinkTtl, @NotNull Duration maxTtl) {}
 }

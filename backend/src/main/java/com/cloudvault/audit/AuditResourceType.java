@@ -4,5 +4,6 @@ public enum AuditResourceType {
   USER,
   FOLDER,
   FILE,
-  UPLOAD
+  UPLOAD,
+  SHARE
 }

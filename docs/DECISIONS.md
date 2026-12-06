@@ -432,3 +432,96 @@ in-memory cache or limiter would be wrong, and Pub/Sub invalidation is at-most-o
 - Phase 9 must follow the same rules for `cv:job:{jobId}:lease`: the job row in PostgreSQL is
   authoritative, the lease is short-lived and carries a fencing token, and losing it only costs
   throughput.
+
+## ADR-009 — Share policy: read-only shares, hashed link tokens, live authorization
+
+**Status:** Accepted (2026-12-06, Phase 7)
+
+### Context
+
+PROJECT_SPEC §3 defines `Share` (resource type and id, creator, optional recipient e-mail, optional
+token hash, permission, expiry, revocation), §4 requires that every file or folder operation
+verifies ownership or an explicit share permission server-side, and §5 forbids caching
+authorisation decisions for long periods. §15 asks for an ADR on share policy: link token entropy,
+permission levels, expiration defaults and download limits. §6 lists three share endpoints
+(`POST /api/v1/shares`, `GET /api/v1/shares/{token}`, `DELETE /api/v1/shares/{id}`), and the
+frontend needs a share dialog and a way to see what other people shared.
+
+The existing endpoints answer "not found" for anything the caller does not own. Phase 7 has to
+open exactly the read paths a share grants, and no others, and it must do so on a system where
+listing pages are cached (ADR-008).
+
+### Decision
+
+- **Two kinds of share, one row.** A share with a user stores the normalised recipient e-mail; a
+  link share stores only the SHA-256 of its token. A database constraint enforces that exactly one
+  of the two is present. The recipient does not need an account yet: the share becomes usable when
+  somebody registers with that address.
+- **Link tokens are 256 random bits** from `SecureRandom`, Base64URL without padding (43
+  characters). The raw token is returned once, in the create response, and never stored, logged or
+  audited; `RequestIdFilter` and the exception handler redact the token segment of the path.
+- **Two read-only permission levels.** `VIEW` covers the item's metadata and, for a folder, listing
+  what is inside it. `DOWNLOAD` adds fetching the content. No level grants a mutation: renaming,
+  moving, deleting, uploading into, sharing and revoking stay owner-only, and a recipient who has
+  no grant at all still gets `404 not_found` so ids cannot be probed. A `VIEW` recipient who tries
+  to download gets `403 share.download_not_allowed`.
+- **A folder share covers the folder and everything below it, live.** There is no snapshot and no
+  copied ACL: access is computed from the current tree on every request, so a file moved into a
+  shared folder becomes reachable, one moved out stops being reachable, and deleting the folder
+  ends the share. Revoking a share ends it at once.
+- **Expiry.** A share with a user never expires unless an expiry is given. A link expires after
+  `cloudvault.share.default-link-ttl` (7 days) unless an expiry is given. No share may live longer
+  than `cloudvault.share.max-ttl` (365 days), and an expiry in the past is rejected.
+- **Revocation is a timestamp, not a delete.** `DELETE /api/v1/shares/{id}` sets `revoked_at`; the
+  creator may revoke twice without error and the audit log records one event. Only the creator can
+  revoke; anyone else gets `404`.
+- **Link endpoints are public; everything else under `/api/v1/shares` is not.** `GET
+  /api/v1/shares/{token}` and the paths below it need no access token, because the token is the
+  credential. Unknown, malformed, revoked and expired tokens, and tokens whose item is deleted, all
+  answer `404 share.not_found` with the same body. Anonymous calls to these paths are rate limited
+  by remote address under a dedicated `share-link` policy.
+- **Authorisation is evaluated per request and never cached.** A folder listing or a search result
+  that can include shared items is read from PostgreSQL every time; only listings of the caller's
+  own drive stay cached. This amends ADR-008: search results are no longer cached.
+- **Endpoints beyond the spec's three.** `GET /api/v1/shares?resourceType=&resourceId=` (the shares
+  the caller created for one item, for the share dialog), `GET /api/v1/shares/received` ("shared
+  with me"), `GET /api/v1/shares/{token}/children`, `GET /api/v1/shares/{token}/download` and
+  `GET /api/v1/shares/{token}/files/{fileId}/download` (the folder-link case).
+- **Download limits:** none beyond rate limits in this phase.
+
+### Alternatives considered
+
+- **Public links that require sign-in.** Safer against a leaked link, but a link that only works
+  for existing users is not a link; the product journey is "share through a revocable, expiring
+  link".
+- **An `EDIT` level** (rename, replace content, upload into a shared folder). It needs a decision
+  on who owns a replacement version, what happens to quota, and what a recipient may delete;
+  Phase 8 introduces versions and can add it with its own ADR. Read-only shares keep the security
+  argument small: a share can only ever disclose.
+- **Snapshotting the subtree into share rows** (one row per descendant). Copies permissions that
+  then drift from the tree, and every move or delete has to rewrite them.
+- **Caching the "may this user see this item" answer in Redis** for a few seconds. The spec forbids
+  long-lived caching of authorisation and a revocation has to take effect immediately; the
+  database query is cheap and indexed.
+- **Keeping search cached and adding shares to it lazily.** A revoked share would keep leaking an
+  item's name for up to the TTL. Losing the search cache costs one indexed query per search.
+- **Slow KDF for link tokens.** Tokens are 256 random bits, not passwords; SHA-256 is enough to
+  make a leaked database useless for opening links.
+- **A download counter per link.** Useful for abuse detection, but it needs storage that survives
+  restarts and a policy for what happens at the limit; deferred to Phase 13.
+
+### Consequences
+
+- A share never lets a recipient change or re-share the owner's data, which keeps the permission
+  matrix small enough to test exhaustively (`SharePermissionMatrixIT`).
+- Link tokens are bearer capabilities: anyone who obtains one has the permission it carries until
+  it expires or is revoked. They travel in URLs, so the redaction in the logs matters, and referrer
+  headers are a residual leak path the frontend must avoid (Phase 12).
+- `cv:filemeta`-style caching of file metadata is still not used; `GET /api/v1/files/{id}` does not
+  exist yet. When it does, it must not be served from a cache that outlives a revocation.
+- Search is no longer cached. Listing pages of the caller's own drive are unaffected.
+- Shares on a soft-deleted item stay in the table and become usable again if the item is restored
+  from the recycle bin in Phase 8. That is the intended behaviour, but Phase 8 must decide what
+  happens to shares on an item that is purged for good (the row has no foreign key to clean it up).
+- An expiry is checked against the server clock; a link created just before an expiry boundary can
+  be rejected as expired by the time it is opened. Clients should treat `share.not_found` as final.

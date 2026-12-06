@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.cloudvault.support.AbstractIntegrationTest;
 import com.cloudvault.storage.ObjectKeys;
 import java.util.List;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -22,7 +23,7 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThat(rows).isNotEmpty();
     assertThat(rows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
     assertThat(rows).extracting(row -> String.valueOf(row.get("version")))
-        .containsExactly("1", "2", "3", "4");
+        .containsExactly("1", "2", "3", "4", "5");
   }
 
   @Test
@@ -41,7 +42,7 @@ class MigrationIT extends AbstractIntegrationTest {
 
     assertThat(tables).contains(
         "users", "quota_accounts", "auth_sessions", "audit_events", "folders", "files",
-        "file_versions", "upload_sessions", "upload_parts");
+        "file_versions", "upload_sessions", "upload_parts", "shares");
   }
 
   @Test
@@ -101,6 +102,62 @@ class MigrationIT extends AbstractIntegrationTest {
 
     assertThatThrownBy(() -> insertFolderRow(folderId, ownerId, folderId, "Loop", "loop"))
         .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void shareConstraintsAreEnforced() {
+    UUID ownerId = insertUser("shares@example.com");
+    UUID resourceId = UUID.randomUUID();
+    String tokenHash = "a".repeat(64);
+
+    insertShareRow(UUID.randomUUID(), "FILE", resourceId, ownerId, "friend@example.com", null, "VIEW", null);
+
+    // Exactly one target: a recipient or a token hash, never both and never neither.
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FILE", resourceId, ownerId, "friend@example.com", tokenHash, "VIEW", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FILE", resourceId, ownerId, null, null, "VIEW", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    // Only the two read-only permissions exist.
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FILE", resourceId, ownerId, "other@example.com", null, "EDIT", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FILE", resourceId, ownerId, "other@example.com", null, "DOWNLOAD", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    // Expiry cannot precede creation.
+    assertThatThrownBy(() -> jdbc.update(
+        "INSERT INTO shares (id, resource_type, resource_id, creator_id, recipient_email, permission, "
+            + "created_at, expires_at) VALUES (?, 'FILE', ?, ?, 'later@example.com', 'VIEW', now(), "
+            + "now() - interval '1 hour')",
+        UUID.randomUUID(), resourceId, ownerId))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    // One live share per resource and recipient; a revoked one does not block a new share.
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FILE", resourceId, ownerId, "friend@example.com", null, "VIEW", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    jdbc.update("UPDATE shares SET revoked_at = now() WHERE resource_id = ?", resourceId);
+    insertShareRow(UUID.randomUUID(), "FILE", resourceId, ownerId, "friend@example.com", null, "VIEW", null);
+
+    // A token hash is unique and must be 64 lower-case hex characters.
+    insertShareRow(UUID.randomUUID(), "FILE", resourceId, ownerId, null, tokenHash, "DOWNLOAD", null);
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FOLDER", resourceId, ownerId, null, tokenHash, "DOWNLOAD", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> insertShareRow(
+        UUID.randomUUID(), "FOLDER", resourceId, ownerId, null, "not-a-hash", "DOWNLOAD", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  private void insertShareRow(
+      UUID id, String resourceType, UUID resourceId, UUID creatorId, String recipientEmail,
+      String tokenHash, String permission, Instant expiresAt) {
+    jdbc.update(
+        "INSERT INTO shares (id, resource_type, resource_id, creator_id, recipient_email, token_hash, "
+            + "permission, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, now(), ?)",
+        id, resourceType, resourceId, creatorId, recipientEmail, tokenHash, permission, expiresAt);
   }
 
   private UUID insertUser(String email) {

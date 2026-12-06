@@ -41,7 +41,8 @@ public class FileController {
   @Operation(summary = "Authorise the caller and return a short-lived download URL")
   public DownloadDto download(
       @AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID fileId) {
-    return downloadService.issue(AuthenticatedUser.require(user).id(), fileId);
+    AuthenticatedUser caller = AuthenticatedUser.require(user);
+    return downloadService.issue(caller.id(), caller.email(), fileId);
   }
 
   @PatchMapping("/{fileId}")

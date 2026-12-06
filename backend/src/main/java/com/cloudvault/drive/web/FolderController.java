@@ -63,8 +63,10 @@ public class FolderController {
       @RequestParam(name = "cursor", required = false) String cursor,
       @RequestParam(name = "sort", required = false) String sort,
       @RequestParam(name = "order", required = false) String order) {
+    AuthenticatedUser caller = AuthenticatedUser.require(user);
     return listingService.listChildren(
-        AuthenticatedUser.require(user).id(),
+        caller.id(),
+        caller.email(),
         null,
         PageRequest.of(limit, cursor, sort, order, properties.drive()));
   }
@@ -77,8 +79,10 @@ public class FolderController {
       @RequestParam(name = "cursor", required = false) String cursor,
       @RequestParam(name = "sort", required = false) String sort,
       @RequestParam(name = "order", required = false) String order) {
+    AuthenticatedUser caller = AuthenticatedUser.require(user);
     return listingService.listChildren(
-        AuthenticatedUser.require(user).id(),
+        caller.id(),
+        caller.email(),
         folderId,
         PageRequest.of(limit, cursor, sort, order, properties.drive()));
   }

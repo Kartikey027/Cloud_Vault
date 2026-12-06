@@ -157,7 +157,7 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
   }
 
   @Test
-  void searchResultsAreCachedAndInvalidated() throws Exception {
+  void searchIsNeverCachedBecauseItDependsOnShares() throws Exception {
     TestUser user = registerAndLogin("search@example.com");
     createFolder(user, "Report", null);
     UUID file = insertFile(user.id(), null, "report.txt");
@@ -165,18 +165,23 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
     assertThat(itemLabels(getJson(user, search)))
         .containsExactly("FOLDER:Report", "FILE:report.txt");
 
+    // Since Phase 7 a search also covers items other users have shared with the caller, so its
+    // result is read from PostgreSQL every time (ADR-009). A change that bypasses the application
+    // is visible at once.
     jdbc.update(
         "UPDATE files SET display_name = 'other.txt', normalized_name = 'other.txt' "
             + "WHERE owner_id = ?",
         user.id());
-    assertThat(itemLabels(getJson(user, search)))
-        .containsExactly("FOLDER:Report", "FILE:report.txt");
-    // A different query is a different page, read from PostgreSQL.
+    assertThat(itemLabels(getJson(user, search))).containsExactly("FOLDER:Report");
     assertThat(itemLabels(getJson(user, "/api/v1/search?q=other")))
         .containsExactly("FILE:other.txt");
 
     patchFile(user, file, body("displayName", "report-v2.txt")).andExpect(status().isOk());
     assertThat(itemLabels(getJson(user, search)))
         .containsExactly("FOLDER:Report", "FILE:report-v2.txt");
+
+    // Listings are still cached; searches are not.
+    getJson(user, ROOT);
+    assertThat(keys("cv:cache:listing:" + user.id() + ":*")).hasSize(1);
   }
 }

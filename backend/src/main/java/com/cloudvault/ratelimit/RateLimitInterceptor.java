@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -25,6 +26,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
   static final String SCOPE_UPLOAD = "upload";
   static final String SCOPE_UPLOAD_PART = "upload-part";
   static final String SCOPE_API = "api";
+  static final String SCOPE_SHARE_LINK = "share-link";
 
   private final RateLimiter limiter;
   private final CloudVaultProperties properties;
@@ -67,6 +69,13 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     if (path.startsWith("/api/v1/auth/")) {
       return SCOPE_AUTH;
     }
+    // A link token is the only credential here, so an anonymous call is counted against the
+    // link budget (Phase 7). A signed-in caller opening a link is an ordinary API call.
+    if (path.startsWith("/api/v1/shares/")
+        && !path.equals("/api/v1/shares/received")
+        && isAnonymous()) {
+      return SCOPE_SHARE_LINK;
+    }
     if (path.startsWith("/api/v1/uploads/")) {
       boolean partUpload = "PUT".equals(request.getMethod())
           && path.matches("/api/v1/uploads/[^/]+/parts/[^/]+");
@@ -84,8 +93,14 @@ public class RateLimitInterceptor implements HandlerInterceptor {
       case SCOPE_AUTH -> limits.auth();
       case SCOPE_UPLOAD -> limits.upload();
       case SCOPE_UPLOAD_PART -> limits.uploadPart();
+      case SCOPE_SHARE_LINK -> limits.shareLink();
       default -> limits.api();
     };
+  }
+
+  private static boolean isAnonymous() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    return authentication == null || authentication instanceof AnonymousAuthenticationToken;
   }
 
   private static String identifier(HttpServletRequest request) {

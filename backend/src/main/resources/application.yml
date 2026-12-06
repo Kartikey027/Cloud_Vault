@@ -142,3 +142,10 @@ cloudvault:
     upload-part:
       limit: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART:1200}
       window: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART_WINDOW:1m}
+    # The public link endpoints are called without a token, so they are counted by address.
+    share-link:
+      limit: ${CLOUDVAULT_RATE_LIMIT_SHARE_LINK:120}
+      window: ${CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW:1m}
+  share:
+    default-link-ttl: ${CLOUDVAULT_SHARE_DEFAULT_LINK_TTL:7d}
+    max-ttl: ${CLOUDVAULT_SHARE_MAX_TTL:365d}
