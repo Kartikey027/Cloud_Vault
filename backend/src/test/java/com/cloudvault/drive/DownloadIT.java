@@ -97,7 +97,11 @@ class DownloadIT extends AbstractStorageIntegrationTest {
             .header(HttpHeaders.AUTHORIZATION, user.bearer()))
         .andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    // The URL addresses an opaque object; it never carries the secret key or the file name.
-    assertThat(body).doesNotContain("secretKey").doesNotContain("secret.bin");
+    // The URL addresses an opaque object and never carries the secret key. The file name appears
+    // only where it is meant to: in the DTO and as the download-name hint on the URL.
+    assertThat(body).doesNotContain("secretKey");
+    assertThat(URI.create(JsonPath.read(body, "$.url")).getPath())
+        .contains("objects/")
+        .doesNotContain("secret.bin");
   }
 }
