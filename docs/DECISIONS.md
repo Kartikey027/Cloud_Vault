@@ -13,16 +13,19 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-005 | Audit events from Phase 2/3 onwards | Accepted | 2026-12-06 |
 | ADR-006 | Object storage: S3 API adapter, S3Mock as the local store | Accepted | 2026-12-06 |
 | ADR-007 | Upload protocol: finalize-then-commit with quota reservations | Accepted | 2026-12-06 |
+| ADR-008 | Redis is disposable: generation-keyed listing cache, fail-open rate limiting | Accepted | 2026-12-06 |
+| ADR-009 | Share policy: read-only shares, hashed link tokens, live authorization | Accepted | 2026-12-06 |
+| ADR-010 | Versions, recycle bin and what counts toward quota | Accepted | 2026-12-06 |
 
 ### Decisions still open (record when the phase starts)
 
+The decisions on direct multipart (ADR-007), quota policy (ADR-007, ADR-010), Redis outage
+behaviour (ADR-008), share policy (ADR-009) and the recycle-bin window (ADR-010) are recorded.
+
 | Topic | Needed by | Prompt |
 |---|---|---|
-| Direct-to-object-storage multipart vs API-proxied streaming | Phase 4/5 | Prefer direct multipart when supported |
-| Quota policy: which bytes count; reservation accounting | Phase 5 | Count current versions; reserve on session creation |
-| Redis outage behaviour: fail closed vs degrade, per feature | Phase 6 | Rate limits and auth-sensitive paths fail closed; cache bypasses |
-| Share policy: token entropy, permissions, expiry, download limits | Phase 7 | — |
-| Object deletion and retention: recycle-bin window, orphan grace period | Phase 8/9 | — |
+| Orphan objects after a purge: grace period and reconciliation | Phase 9 | ADR-010 commits the rows first and deletes objects best effort |
+| An `EDIT` share level: a recipient uploads a version | undecided | ADR-010 keeps shares read-only |
 
 ---
 

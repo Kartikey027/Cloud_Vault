@@ -1,6 +1,6 @@
 # CloudVault — Architecture
 
-Living document. Last updated 2026-12-06 (end of Phase 7).
+Living document. Last updated 2026-12-06 (end of Phase 8).
 The product contract lives in [`PROJECT_SPEC.md`](PROJECT_SPEC.md); this file describes how the
 system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.md).
 
@@ -12,7 +12,7 @@ system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.m
  ┌──────────────┐   HTTPS    ┌──────────────────────────────────┐   JDBC    ┌───────────────┐
  │  React SPA   │ ─────────▶ │  Spring Boot modular monolith    │ ────────▶ │  PostgreSQL   │
  │  (Phase 10)  │            │  identity · drive · audit        │           │  source of    │
- │              │ ◀───────── │  (+ upload, sharing, jobs later) │ ◀──────── │  truth        │
+ │              │ ◀───────── │  (+ upload, sharing, retention)  │ ◀──────── │  truth        │
  └──────────────┘   JSON     └──────────────────────────────────┘           └───────────────┘
                                               │                    │
                           presigned URLs      │                    │  cache / rate limit /
@@ -44,6 +44,7 @@ com.cloudvault
 ├── cache                        Listing and search pages, cache-aside with per-owner generations
 ├── ratelimit                    Fixed-window rate limiting (one Lua script on Redis)
 ├── sharing                      User and link shares; live permission checks for the drive
+├── retention                    Recycle-bin purge sweep (scheduled)
 ├── versions                     Immutable file versions
 ├── quota                        Atomic quota accounting
 └── audit                        Append-only activity events and the activity feed
@@ -243,6 +244,11 @@ Decision: [ADR-007](DECISIONS.md#adr-007--upload-protocol-finalize-then-commit-w
 A session is addressed by an opaque id and is only ever looked up together with the caller's user
 id, so another user's session is reported as `404` exactly like one that does not exist.
 
+`POST /api/v1/uploads` takes an optional `fileId` to upload a **new version of a file that already
+exists** (§11). The file must be the caller's and must not be in the recycle bin; `folderId` then
+has to be omitted and `fileName` is optional and ignored. The session's `targetFileId` says what it
+is for; reservation, parts, presigned URLs and idempotent completion are unchanged.
+
 ### Chunk strategy
 
 `chunkSize` is optional. When omitted the default is 8 MiB; when given it must be between 5 MiB
@@ -272,7 +278,8 @@ Completion, in order:
    object is streamed through the digest, never buffered).
 5. In **one transaction**: insert the `files` row, insert its first `file_versions` row, point the
    file at that version, turn the reservation into `used_bytes`, mark the session `COMPLETED` and
-   write the audit event.
+   write the audit event. A version upload does the same without the new `files` row: it appends a
+   `file_versions` row with the next version number and moves the file's pointer (§11).
 
 ### Quota
 
@@ -319,7 +326,7 @@ can be reclaimed later while a held reservation cannot.
 `upload.not_ready` (409), `upload.incomplete` (409), `upload.part_mismatch` (409),
 `upload.unexpected_part` (409), `upload.not_active` (409), `upload.expired` (410),
 `upload.finalizing` (409), `upload.already_completed` (409), `upload.finalization_failed` (409),
-`upload.target_folder_missing` (409), `file.no_content` (409).
+`upload.target_folder_missing` (409), `upload.target_file_missing` (409), `file.no_content` (409).
 
 ## 9. Redis: listing cache, rate limiting and coordination
 
@@ -418,7 +425,8 @@ audit trail.
 | Used by | the signed-in recipient | anyone; no account is needed |
 
 `DOWNLOAD` includes `VIEW`: a downloader may also list the folder it was shared. There is no
-`EDIT` level; whether one is needed is a Phase 8 decision.
+`EDIT` level: Phase 8 kept shares read-only (ADR-010). A recipient may read the version history of
+a shared file, but cannot upload a version, restore one, or restore an item from the bin.
 
 ### Endpoints
 
@@ -448,6 +456,8 @@ first, so it is never treated as a token.
 - **The owner is never restricted by a share.** Rename, move, delete, upload into, share and
   revoke are owner-only. A recipient can list and, with `DOWNLOAD`, download.
 - **A soft-deleted resource cannot be reached through a share**, even while the share is active.
+  That includes a share made directly on a file and it includes the version history. Restoring the
+  resource makes its still-active shares work again; purging it deletes them (§11).
 - **Listing:** the owner's own folders are cached as before; a folder reached through a share is
   authorised and read from PostgreSQL on every request. Search covers the caller's own items and
   everything currently shared with them, and is never cached (§9).
@@ -469,17 +479,110 @@ address), separate from the owner's `api` budget (§9). Creating and revoking a 
 `SHARE_CREATED` and `SHARE_REVOKED` audit events (resource type `SHARE`, with the target type and
 the kind of share in the metadata) in the same transaction as the change.
 
-## 11. Audit
+## 11. Versions, recycle bin and retention
+
+Decision: [ADR-010](DECISIONS.md#adr-010--versions-recycle-bin-and-what-counts-toward-quota).
+
+### Versions
+
+A file is a row in `files` plus a list of immutable rows in `file_versions`;
+`files.current_version_id` says which one a download returns. Every completed upload has always
+written one version row; Phase 8 lets an upload target a file that already exists.
+
+- **Uploading a version.** `POST /api/v1/uploads` accepts an optional `fileId`. The file must be
+  owned by the caller and must not be in the recycle bin; `folderId` then has to be omitted and
+  `fileName` is optional and ignored, because a version neither renames nor moves the file. The
+  session stores `target_file_id` (a `CHECK` allows a folder or a file, never both), reserves quota
+  exactly as before and is completed the same way.
+- **Completion** takes the per-owner tree lock, appends one row with `version_number = max + 1`,
+  moves the pointer to it, turns the reservation into usage and writes `FILE_VERSION_UPLOADED`. The
+  unique `(file_id, version_number)` index is the backstop. If the target file was deleted in the
+  meantime the session becomes `FAILED`, the reservation is released and the answer is
+  `409 upload.target_file_missing`.
+- **Immutability.** A `file_versions` row is inserted once and removed only together with its file.
+  A `BEFORE UPDATE` trigger (`V6`) rejects every change, so the invariant does not depend on
+  application code.
+- **Restore** (`POST /api/v1/files/{id}/versions/{versionId}/restore`, owner-only) moves the pointer
+  back under the tree lock. Nothing is copied and no version number is created or reused, so the
+  current version number may move backwards; restoring the version that is already current is a
+  no-op. A version id that belongs to another file, and any file the caller does not own, are
+  reported as `404`.
+- **History** (`GET /api/v1/files/{id}/versions?limit=&cursor=`) is keyset-paginated, newest first,
+  and readable by the owner and by anyone with an active share on the file or on a folder above it.
+  A file in the bin, and one the caller cannot see, are `404`.
+
+### Recycle bin
+
+`DELETE` has not changed: the item is marked deleted and disappears from every listing, search and
+share. What is new is that it can be listed, restored and — once the retention window has ended —
+purged.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/v1/trash?type=&limit=&cursor=` | The caller's bin, most recently deleted first; `type` is `ALL`, `FOLDER` or `FILE` |
+| `POST` | `/api/v1/files/{id}/restore` | Bring a file back |
+| `POST` | `/api/v1/folders/{id}/restore` | Bring a folder and its whole subtree back |
+
+- A deleted folder is **one** bin entry: an item is listed only when the folder containing it is
+  not itself in the bin. Every entry carries `deletedAt` and `purgeAt`, which is `deletedAt` plus
+  the configured window.
+- Restore is owner-only and reports anything that is not in the caller's bin as `404`. It fails
+  with `409 restore.parent_deleted` when the containing folder is in the bin, and with
+  `409 folder.name.duplicate` when a live sibling has taken the folder's name. Restoring a folder
+  restores its whole subtree; when two folders inside it were deleted one after the other under
+  the same name, the first restored wins and the other stays in the bin.
+- A restore evicts the owner's listing cache and writes `FILE_RESTORED` / `FOLDER_RESTORED`.
+- The bin is private to its owner and is never cached.
+
+### Retention sweep
+
+`RetentionService.purgeExpired()` runs every `cloudvault.retention.sweep-interval` (1 h) and removes
+what has been deleted for longer than `cloudvault.retention.trash-ttl` (30 d), at most
+`cloudvault.retention.batch-size` (200) folders and as many files per run.
+
+1. Candidates are the **roots** of a bin — a deleted folder takes its subtree with it — and are
+   read without a lock.
+2. Each candidate is re-checked in **its own transaction** under the owner's tree lock, so a restore
+   that committed first always wins and several instances can sweep at once.
+3. In that transaction: end the upload sessions that still reserve bytes for the item (expire,
+   release, audit `UPLOAD_EXPIRED` with `reason = target_purged`), delete the shares, delete the
+   rows, subtract the sizes of the removed versions from `used_bytes` and write `FILE_PURGED` /
+   `FOLDER_PURGED`.
+4. After the commit, best effort: delete the objects of the purged versions and abort the multipart
+   uploads of the sessions that were still open. Metadata goes first on purpose — a failed object
+   deletion leaves an orphan that reconciliation (Phase 9) can reclaim, while a row without its
+   object would be a file that cannot be downloaded.
+5. An item whose transaction fails is logged and skipped; it is still in the bin and the next run
+   retries it.
+
+Upload sessions are why a purge is more than a `DELETE`: `upload_sessions.target_folder_id` and
+`target_file_id` reference the item. A session that still holds a reservation is expired, the
+completed session that created a purged file is deleted, and a session that had already ended is
+only detached from the item.
+
+### Shares and quota
+
+- **Shares.** A share on an item in the bin is inactive, including a share made directly on a file
+  and including the version history. Restoring the item makes its still-active shares work again,
+  because authorisation is computed from the current rows; a revoked or expired share stays dead.
+  Purging the item deletes its share rows.
+- **Quota.** `used_bytes = Σ file_versions.size_bytes` over all of the user's files, the bin
+  included. Uploading a version adds its size; restoring a version, deleting an item and restoring
+  it change nothing; a purge subtracts what it removed. Deleting a file therefore does not free
+  quota — the bytes are released when the retention window ends.
+
+## 12. Audit
 
 - `audit_events` is append-only: `id`, `actor_id`, `action`, `resource_type`, `resource_id`,
   `metadata` (JSONB), `created_at`. Writes use `JdbcTemplate` in the same transaction as the action
   they describe, so an action and its audit record commit or roll back together.
 - Recorded now: registration, sign-in, sign-out, refresh, refresh-token reuse, folder
   create/rename/move/delete, file rename/move/delete, upload started/aborted/expired/failed,
-  file uploaded, and share created/revoked.
+  file uploaded, file version uploaded and restored, file and folder restored and purged, and
+  share created/revoked.
 - `GET /api/v1/activity` returns the caller's own events, newest first, keyset-paginated.
 
-## 12. Configuration and profiles
+## 13. Configuration and profiles
 
 Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProperties`
 (validated at startup). Profiles:
@@ -496,17 +599,18 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
 §9. The `prod` profile requires `CLOUDVAULT_REDIS_HOST`, because the base profile falls back to
 `localhost`.
 
-## 13. Database migrations
+## 14. Database migrations
 
 - Flyway, `classpath:db/migration`, validated on migrate; Hibernate runs with `ddl-auto: validate`
   so the mapping and the schema cannot drift silently.
 - Migrations are scoped to the phase that needs them and are never edited after release:
   `V1` baseline (extensions), `V2` identity + audit, `V3` drive, `V4` upload sessions, parts and
-  file versions, `V5` shares. Phases 8+ add `V6`, …
+  file versions, `V5` shares, `V6` version upload targets, the version-immutability trigger and
+  the recycle-bin indexes. Phases 9+ add `V7`, …
 - Constraints that express invariants (uniqueness, non-negative quota, allowed states) live in the
   database, not only in application code.
 
-## 14. Testing strategy
+## 15. Testing strategy
 
 | Kind | Tooling | Runs in |
 |---|---|---|
@@ -538,12 +642,20 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
   points at a deleted item, each against listing, download, search, "shared with me" and every
   mutation. `LinkShareIT` proves that every dead link looks the same and that a token is not a
   credential.
+- Phase 8 has four suites: `VersionIT` (a second upload becomes version 2 and moves the pointer, a
+  version cannot be rewritten even by SQL, history pagination and cursors, a recipient may read but
+  not restore), `TrashIT` (bin listing, restore of a file and of a subtree, name collisions, the bin
+  is private, shares pause and resume, quota is unchanged by delete and restore), `RetentionIT`
+  (nothing is purged inside the window, a purge removes rows, objects, shares and quota, uploads
+  that target a purged folder end, a restore that committed first wins, a failed item is retried)
+  and `QuotaInvariantIT` (after every operation `used_bytes` equals the sum of the stored version
+  sizes).
 - Each test class that overrides properties gets its own application context, and Spring keeps
   every context alive for the whole run. The `test` profile therefore caps the connection pool at
   3 per context (`spring.datasource.hikari.maximum-pool-size`) and the container is started with
   `max_connections=200`, so the suite cannot exhaust the server's connections.
 
-## 15. Continuous integration
+## 16. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
@@ -553,11 +665,10 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
   failing tests, the application-side error records behind any `500`, and Maven error lines;
   Surefire/Failsafe reports are also uploaded as artifacts.
 
-## 16. What comes next
+## 17. What comes next
 
 | Phase | Adds |
 |---|---|
-| 8 | New versions of an existing file, restore, recycle bin and retention |
 | 9 | PostgreSQL job queue with leases and retries; cleanup/reconciliation |
 | 10–12 | React SPA: foundation, drive and uploads, sharing and versions |
 | 13–14 | Hardening, then deployment, demo data and runbooks |

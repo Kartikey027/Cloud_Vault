@@ -5,8 +5,9 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–7 are complete (constitution, backend foundation, identity and security,
-> drive metadata, object storage, upload sessions, Redis integration, sharing and permissions). See
+> **Status:** Phases 0–8 are complete (constitution, backend foundation, identity and security,
+> drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
+> versions and recycle bin). See
 > [`docs/STATUS.md`](docs/STATUS.md) for the
 > current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
@@ -22,7 +23,8 @@ source of truth. Kafka is deliberately excluded.
 | Resumable multipart uploads, quota reservation, checksums, authorised downloads | Done (Phase 5) |
 | Listing cache, rate limiting and upload coordination hints on Redis | Done (Phase 6) |
 | User shares and link shares, live permission checks, audited sharing actions | Done (Phase 7) |
-| Versions and recycle bin, background workers, frontend, deployment | Not started (Phases 8–14) |
+| File versions with history and restore, recycle bin with retention and purge | Done (Phase 8) |
+| Background workers, frontend, deployment | Not started (Phases 9–14) |
 
 ## Repository layout
 
@@ -30,7 +32,7 @@ source of truth. Kafka is deliberately excluded.
 .
 ├── backend/                      Spring Boot modular monolith (Java 21)
 │   ├── src/main/java/com/cloudvault/
-│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V5)
+│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V6)
 │   └── src/test/java/                      Unit tests (*Test) and integration tests (*IT)
 ├── frontend/                     React + TypeScript SPA (Phase 10)
 ├── infra/
@@ -123,7 +125,7 @@ The same matrix runs in CI on every push.
 Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
 clear message rather than failing.
 
-## Implemented API (Phases 1–7)
+## Implemented API (Phases 1–8)
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -141,13 +143,18 @@ clear message rather than failing.
 | `DELETE` | `/api/v1/files/{id}` | Soft-delete a file (204) |
 | `GET` | `/api/v1/search` | Search authorised metadata (`q`, `type`, `limit`, `cursor`) |
 | `GET` | `/api/v1/activity` | Paginated audit activity for the current user |
-| `POST` | `/api/v1/uploads` | Create an upload session and reserve quota (201) |
+| `POST` | `/api/v1/uploads` | Create an upload session and reserve quota (201); `fileId` uploads a new version of an existing file |
 | `GET` | `/api/v1/uploads/{id}` | Session state and stored parts, for resuming |
 | `PUT` | `/api/v1/uploads/{id}/parts/{partNo}` | Upload one part through the API (raw body, optional `X-Content-SHA256`) |
 | `POST` | `/api/v1/uploads/{id}/parts/{partNo}/presign` | Short-lived URL for uploading one part straight to object storage |
 | `POST` | `/api/v1/uploads/{id}/complete` | Validate parts, assemble the object, create the file |
 | `POST` | `/api/v1/uploads/{id}/abort` | Abort the upload and release the reservation (204) |
 | `GET` | `/api/v1/files/{id}/download` | Authorise, then return a short-lived download URL |
+| `GET` | `/api/v1/files/{id}/versions` | Version history, newest first (`limit`, `cursor`) |
+| `POST` | `/api/v1/files/{id}/versions/{versionId}/restore` | Make an earlier version the current one |
+| `GET` | `/api/v1/trash` | The caller's recycle bin, most recently deleted first (`type`, `limit`, `cursor`) |
+| `POST` | `/api/v1/files/{id}/restore` | Restore a file from the recycle bin |
+| `POST` | `/api/v1/folders/{id}/restore` | Restore a folder and everything below it |
 | `POST` | `/api/v1/shares` | Share a file or folder with a user, or create a link (201; a link's token is returned once) |
 | `GET` | `/api/v1/shares?resourceType=&resourceId=` | The caller's own shares for one item |
 | `GET` | `/api/v1/shares/received` | Items shared with the caller (`limit`, `cursor`) |
@@ -171,6 +178,15 @@ Sharing is read-only and checked on every request: a share names a user or carri
 share on a folder covers everything inside it. A revoked or expired share stops working on the
 next request, and a download URL is issued only after the check. The details are in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §10.
+
+Every upload writes an immutable version. Sending `fileId` when creating an upload session adds a
+version to a file that already exists; `GET /files/{id}/versions` lists the history and
+`POST /files/{id}/versions/{versionId}/restore` makes an earlier version current again without
+copying anything. Deleting an item moves it to the recycle bin, where it stays restorable for
+`CLOUDVAULT_RETENTION_TRASH_TTL` (30 days by default) before a scheduled sweep purges it. Quota
+counts every stored version, the bin included, so deleting does not free space. The details are in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §11 and
+[ADR-010](docs/DECISIONS.md#adr-010--versions-recycle-bin-and-what-counts-toward-quota).
 
 ## Configuration
 
@@ -198,6 +214,9 @@ next request, and a download URL is issued only after the check. The details are
 | `CLOUDVAULT_UPLOAD_MAX_ACTIVE` | `10` | Concurrent unfinished uploads per user |
 | `CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL` | `15m` | Lifetime of a part-upload URL |
 | `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often abandoned uploads are expired |
+| `CLOUDVAULT_RETENTION_TRASH_TTL` | `30d` | How long a deleted item stays restorable before it is purged |
+| `CLOUDVAULT_RETENTION_SWEEP_INTERVAL` | `1h` | How often the recycle-bin sweep runs |
+| `CLOUDVAULT_RETENTION_BATCH_SIZE` | `200` | Items the sweep looks at per kind and per run |
 | `CLOUDVAULT_SHARE_DEFAULT_LINK_TTL` | `7d` | Lifetime of a link share when the client does not choose one |
 | `CLOUDVAULT_SHARE_MAX_TTL` | `365d` | Longest expiry any share may request |
 | `CLOUDVAULT_RATE_LIMIT_SHARE_LINK` / `CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW` | `120` / `1m` | Anonymous calls to the public link endpoints, by remote address |
