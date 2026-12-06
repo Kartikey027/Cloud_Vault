@@ -24,7 +24,7 @@ class UploadRecoveryIT extends AbstractStorageIntegrationTest {
   @Test
   void finishesAFinalizationInterruptedBeforeTheObjectWasAssembled() throws Exception {
     TestUser user = registerAndLogin("before-assembly@example.com");
-    byte[] content = randomBytes(2048, 1);
+    byte[] content = randomContent(2048, 1);
     UUID sessionId = createSession(user, "interrupted.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
 
@@ -43,7 +43,7 @@ class UploadRecoveryIT extends AbstractStorageIntegrationTest {
   @Test
   void finishesAFinalizationInterruptedAfterTheObjectWasAssembled() throws Exception {
     TestUser user = registerAndLogin("after-assembly@example.com");
-    byte[] content = randomBytes(2048, 2);
+    byte[] content = randomContent(2048, 2);
     UUID sessionId = createSession(user, "assembled.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     Map<String, Object> row = jdbc.queryForMap(
@@ -96,7 +96,7 @@ class UploadRecoveryIT extends AbstractStorageIntegrationTest {
     setQuota(user.id(), 4L * 1024 * 1024);
     UUID first = createSession(user, "abandoned-one.bin", null, 1024);
     UUID second = createSession(user, "abandoned-two.bin", null, 2048);
-    putPart(user, second, 1, randomBytes(2048, 3)).andExpect(status().isOk());
+    putPart(user, second, 1, randomContent(2048, 3)).andExpect(status().isOk());
     Map<String, Object> row = jdbc.queryForMap(
         "SELECT object_key, storage_upload_id FROM upload_sessions WHERE id = ?", second);
     makeSessionStale(first);
@@ -124,7 +124,7 @@ class UploadRecoveryIT extends AbstractStorageIntegrationTest {
   @Test
   void sweeperFinishesAnInterruptedFinalization() throws Exception {
     TestUser user = registerAndLogin("reconcile@example.com");
-    byte[] content = randomBytes(1024, 4);
+    byte[] content = randomContent(1024, 4);
     UUID sessionId = createSession(user, "reconciled.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     Map<String, Object> row = jdbc.queryForMap(

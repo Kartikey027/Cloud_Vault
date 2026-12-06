@@ -34,7 +34,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   void createsASessionAndReservesQuota() throws Exception {
     TestUser user = registerAndLogin("uploads@example.com");
     UUID folderId = createFolder(user, "Docs", null);
-    byte[] content = randomBytes(2048, 1);
+    byte[] content = randomContent(2048, 1);
 
     MvcResult result = startUpload(user, body(
             "fileName", "  Report 2026.txt ",
@@ -204,8 +204,8 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   void completesAMultiPartUpload() throws Exception {
     TestUser user = registerAndLogin("multipart@example.com");
     setQuota(user.id(), 8L * MIB);
-    byte[] first = randomBytes(5 * MIB, 2);
-    byte[] second = randomBytes(1000, 3);
+    byte[] first = randomContent(5 * MIB, 2);
+    byte[] second = randomContent(1000, 3);
     UUID sessionId = createSession(user, "large.bin", null, first.length + second.length);
 
     putPart(user, sessionId, 1, first).andExpect(status().isOk());
@@ -238,7 +238,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void completesPartsUploadedStraightToObjectStorage() throws Exception {
     TestUser user = registerAndLogin("direct@example.com");
-    byte[] content = randomBytes(4096, 4);
+    byte[] content = randomContent(4096, 4);
     UUID sessionId = createSession(user, "direct.bin", null, content.length);
 
     String url = presignPart(user, sessionId, 1);
@@ -264,16 +264,16 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void rejectsWrongSizedOrCorruptPartsWithoutStoringThem() throws Exception {
     TestUser user = registerAndLogin("badparts@example.com");
-    byte[] content = randomBytes(2048, 5);
+    byte[] content = randomContent(2048, 5);
     UUID sessionId = createSession(user, "strict.bin", null, content.length);
 
-    putPart(user, sessionId, 1, randomBytes(2047, 6))
+    putPart(user, sessionId, 1, randomContent(2047, 6))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("upload.invalid_part_size"));
-    putPart(user, sessionId, 1, randomBytes(2049, 7))
+    putPart(user, sessionId, 1, randomContent(2049, 7))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("upload.invalid_part_size"));
-    putPart(user, sessionId, 1, content, sha256Hex(randomBytes(2048, 8)))
+    putPart(user, sessionId, 1, content, sha256Hex(randomContent(2048, 8)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("upload.checksum_mismatch"));
     putPart(user, sessionId, 1, content, "not-a-checksum")
@@ -293,7 +293,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void rejectsPartNumbersOutsideTheSession() throws Exception {
     TestUser user = registerAndLogin("partnumbers@example.com");
-    byte[] content = randomBytes(512, 9);
+    byte[] content = randomContent(512, 9);
     UUID sessionId = createSession(user, "single.bin", null, content.length);
 
     putPart(user, sessionId, 0, content).andExpect(status().isBadRequest());
@@ -309,7 +309,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void refusesToCompleteWithMissingOrMismatchedParts() throws Exception {
     TestUser user = registerAndLogin("incomplete@example.com");
-    byte[] content = randomBytes(1024, 10);
+    byte[] content = randomContent(1024, 10);
     UUID sessionId = createSession(user, "incomplete.bin", null, content.length);
 
     completeUpload(user, sessionId)
@@ -334,7 +334,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
     UUID sessionId = createSession(user, "wrongsize.bin", null, 4096);
 
     // A client that ignores the agreed chunk size and uploads straight to the store.
-    assertThat(putToStorage(presignPart(user, sessionId, 1), randomBytes(100, 11))).isEqualTo(200);
+    assertThat(putToStorage(presignPart(user, sessionId, 1), randomContent(100, 11))).isEqualTo(200);
 
     completeUpload(user, sessionId)
         .andExpect(status().isConflict())
@@ -346,7 +346,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void completingTwiceReturnsTheSameFile() throws Exception {
     TestUser user = registerAndLogin("duplicate@example.com");
-    byte[] content = randomBytes(3000, 12);
+    byte[] content = randomContent(3000, 12);
     UUID sessionId = createSession(user, "once.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
 
@@ -368,8 +368,8 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   void resumesAfterAnInterruption() throws Exception {
     TestUser user = registerAndLogin("resume@example.com");
     setQuota(user.id(), 8L * MIB);
-    byte[] first = randomBytes(5 * MIB, 13);
-    byte[] second = randomBytes(2048, 14);
+    byte[] first = randomContent(5 * MIB, 13);
+    byte[] second = randomContent(2048, 14);
     UUID sessionId = createSession(user, "resumed.bin", null, first.length + second.length);
     putPart(user, sessionId, 1, first).andExpect(status().isOk());
 
@@ -392,7 +392,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void abortsAndReleasesTheReservationExactlyOnce() throws Exception {
     TestUser user = registerAndLogin("abort@example.com");
-    byte[] content = randomBytes(1024, 15);
+    byte[] content = randomContent(1024, 15);
     UUID sessionId = createSession(user, "aborted.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     Map<String, Object> row = jdbc.queryForMap(
@@ -424,7 +424,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void refusesToAbortACompletedUpload() throws Exception {
     TestUser user = registerAndLogin("abort-complete@example.com");
-    byte[] content = randomBytes(512, 16);
+    byte[] content = randomContent(512, 16);
     UUID sessionId = createSession(user, "done.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     completeUpload(user, sessionId).andExpect(status().isOk());
@@ -438,11 +438,11 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void verifiesTheDeclaredChecksumOfTheAssembledObject() throws Exception {
     TestUser user = registerAndLogin("checksum@example.com");
-    byte[] content = randomBytes(2048, 17);
+    byte[] content = randomContent(2048, 17);
     UUID sessionId = createSession(user, body(
         "fileName", "checked.bin",
         "size", (long) content.length,
-        "checksumSha256", sha256Hex(randomBytes(2048, 18))));
+        "checksumSha256", sha256Hex(randomContent(2048, 18))));
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     String key = jdbc.queryForObject(
         "SELECT object_key FROM upload_sessions WHERE id = ?", String.class, sessionId);
@@ -474,7 +474,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   void failsTheSessionWhenTheTargetFolderDisappears() throws Exception {
     TestUser user = registerAndLogin("foldergone@example.com");
     UUID folderId = createFolder(user, "Temporary", null);
-    byte[] content = randomBytes(1024, 19);
+    byte[] content = randomContent(1024, 19);
     UUID sessionId = createSession(user, "orphan.bin", folderId, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
     String key = jdbc.queryForObject(
@@ -500,7 +500,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   void hidesOtherUsersSessions() throws Exception {
     TestUser owner = registerAndLogin("owner@example.com");
     TestUser stranger = registerAndLogin("stranger@example.com");
-    byte[] content = randomBytes(1024, 20);
+    byte[] content = randomContent(1024, 20);
     UUID sessionId = createSession(owner, "private.bin", null, content.length);
 
     getSession(stranger, sessionId).andExpect(status().isNotFound());
@@ -536,7 +536,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void neverExposesStorageDetails() throws Exception {
     TestUser user = registerAndLogin("leaks@example.com");
-    byte[] content = randomBytes(1024, 21);
+    byte[] content = randomContent(1024, 21);
     UUID sessionId = createSession(user, "opaque.bin", null, content.length);
     putPart(user, sessionId, 1, content).andExpect(status().isOk());
 
@@ -563,7 +563,7 @@ class UploadSessionIT extends AbstractStorageIntegrationTest {
   @Test
   void expiredSessionsFailClosedAndReleaseTheirReservation() throws Exception {
     TestUser user = registerAndLogin("expiry@example.com");
-    byte[] content = randomBytes(1024, 22);
+    byte[] content = randomContent(1024, 22);
     UUID sessionId = createSession(user, "stale.bin", null, content.length);
     makeSessionStale(sessionId);
 

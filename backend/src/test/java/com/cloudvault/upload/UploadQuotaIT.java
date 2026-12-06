@@ -32,7 +32,7 @@ class UploadQuotaIT extends AbstractStorageIntegrationTest {
     UUID second = createSession(user, "second.bin", null, 2L * MIB);
     assertThat(reservedBytes(user.id())).isEqualTo(5L * MIB);
 
-    putPart(user, first, 1, randomBytes(3 * MIB, 1)).andExpect(status().isOk());
+    putPart(user, first, 1, randomContent(3 * MIB, 1)).andExpect(status().isOk());
     completeUpload(user, first).andExpect(status().isOk());
     assertThat(usedBytes(user.id())).isEqualTo(3L * MIB);
     assertThat(reservedBytes(user.id())).isEqualTo(2L * MIB);
@@ -52,7 +52,7 @@ class UploadQuotaIT extends AbstractStorageIntegrationTest {
         "fileName", "third.bin", "size", 7L * MIB, "chunkSize", 8L * MIB));
     assertThat(usedBytes(user.id()) + reservedBytes(user.id())).isEqualTo(10L * MIB);
 
-    putPart(user, third, 1, randomBytes(7 * MIB, 2)).andExpect(status().isOk());
+    putPart(user, third, 1, randomContent(7 * MIB, 2)).andExpect(status().isOk());
     completeUpload(user, third).andExpect(status().isOk());
     assertThat(usedBytes(user.id())).isEqualTo(10L * MIB);
     assertThat(reservedBytes(user.id())).isZero();
@@ -98,11 +98,11 @@ class UploadQuotaIT extends AbstractStorageIntegrationTest {
     abortUpload(user, swept).andExpect(status().isNoContent());
     assertThat(reservedBytes(user.id())).isZero();
 
-    byte[] content = randomBytes(MIB, 3);
+    byte[] content = randomContent(MIB, 3);
     UUID failed = createSession(user, body(
         "fileName", "failed.bin",
         "size", (long) MIB,
-        "checksumSha256", sha256Hex(randomBytes(MIB, 4))));
+        "checksumSha256", sha256Hex(randomContent(MIB, 4))));
     putPart(user, failed, 1, content).andExpect(status().isOk());
     completeUpload(user, failed)
         .andExpect(status().isConflict())

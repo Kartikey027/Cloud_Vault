@@ -24,7 +24,7 @@ class DownloadIT extends AbstractStorageIntegrationTest {
   @Test
   void issuesAShortLivedUrlThatReturnsTheExactBytes() throws Exception {
     TestUser user = registerAndLogin("download@example.com");
-    byte[] content = randomBytes(2048, 1);
+    byte[] content = randomContent(2048, 1);
     UUID fileId = uploadFile(user, "report.txt", null, content);
 
     Instant before = Instant.now();
@@ -57,7 +57,7 @@ class DownloadIT extends AbstractStorageIntegrationTest {
   void refusesDownloadsFromOtherUsersAndMissingFiles() throws Exception {
     TestUser owner = registerAndLogin("download-owner@example.com");
     TestUser stranger = registerAndLogin("download-stranger@example.com");
-    UUID fileId = uploadFile(owner, "private.bin", null, randomBytes(512, 2));
+    UUID fileId = uploadFile(owner, "private.bin", null, randomContent(512, 2));
 
     mvc.perform(get("/api/v1/files/" + fileId + "/download")
             .header(HttpHeaders.AUTHORIZATION, stranger.bearer()))
@@ -70,7 +70,7 @@ class DownloadIT extends AbstractStorageIntegrationTest {
   @Test
   void refusesDeletedFilesAndFilesWithoutContent() throws Exception {
     TestUser user = registerAndLogin("download-state@example.com");
-    UUID fileId = uploadFile(user, "removed.bin", null, randomBytes(512, 3));
+    UUID fileId = uploadFile(user, "removed.bin", null, randomContent(512, 3));
     UUID empty = insertFile(user.id(), null, "placeholder.txt");
 
     mvc.perform(get("/api/v1/files/" + empty + "/download")
@@ -88,7 +88,7 @@ class DownloadIT extends AbstractStorageIntegrationTest {
   @Test
   void requiresAuthenticationAndLeaksNoCredentials() throws Exception {
     TestUser user = registerAndLogin("download-auth@example.com");
-    UUID fileId = uploadFile(user, "secret.bin", null, randomBytes(256, 4));
+    UUID fileId = uploadFile(user, "secret.bin", null, randomContent(256, 4));
 
     mvc.perform(get("/api/v1/files/" + fileId + "/download"))
         .andExpect(status().isUnauthorized());

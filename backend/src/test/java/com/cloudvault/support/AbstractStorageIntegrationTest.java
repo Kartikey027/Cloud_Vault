@@ -120,7 +120,7 @@ public abstract class AbstractStorageIntegrationTest extends AbstractIntegration
 
   // ---- Data helpers --------------------------------------------------------------------------
 
-  protected static byte[] randomBytes(int size, long seed) {
+  protected static byte[] randomContent(int size, long seed) {
     byte[] data = new byte[size];
     new Random(seed).nextBytes(data);
     return data;
