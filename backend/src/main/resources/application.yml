@@ -149,3 +149,8 @@ cloudvault:
   share:
     default-link-ttl: ${CLOUDVAULT_SHARE_DEFAULT_LINK_TTL:7d}
     max-ttl: ${CLOUDVAULT_SHARE_MAX_TTL:365d}
+  retention:
+    # How long a soft-deleted item stays restorable before it is purged for good.
+    trash-ttl: ${CLOUDVAULT_RETENTION_TRASH_TTL:30d}
+    sweep-interval: ${CLOUDVAULT_RETENTION_SWEEP_INTERVAL:1h}
+    batch-size: ${CLOUDVAULT_RETENTION_BATCH_SIZE:200}

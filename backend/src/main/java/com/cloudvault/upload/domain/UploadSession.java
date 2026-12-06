@@ -24,6 +24,10 @@ public class UploadSession {
   @Column(name = "target_folder_id")
   private UUID targetFolderId;
 
+  /** Set instead of {@code targetFolderId} when the upload adds a version to an existing file. */
+  @Column(name = "target_file_id")
+  private UUID targetFileId;
+
   @Column(name = "intended_name", nullable = false, length = 255)
   private String intendedName;
 
@@ -81,6 +85,7 @@ public class UploadSession {
       UUID id,
       UUID userId,
       UUID targetFolderId,
+      UUID targetFileId,
       String intendedName,
       String normalizedName,
       long totalSize,
@@ -95,6 +100,7 @@ public class UploadSession {
     this.id = id;
     this.userId = userId;
     this.targetFolderId = targetFolderId;
+    this.targetFileId = targetFileId;
     this.intendedName = intendedName;
     this.normalizedName = normalizedName;
     this.totalSize = totalSize;
@@ -120,6 +126,10 @@ public class UploadSession {
 
   public UUID getTargetFolderId() {
     return targetFolderId;
+  }
+
+  public UUID getTargetFileId() {
+    return targetFileId;
   }
 
   public String getIntendedName() {

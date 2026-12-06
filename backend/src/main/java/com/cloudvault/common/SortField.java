@@ -2,7 +2,12 @@ package com.cloudvault.common;
 
 public enum SortField {
   NAME("name"),
-  CREATED_AT("createdAt");
+  CREATED_AT("createdAt"),
+  // Fixed orders of listings that take no sort parameter (the recycle bin and a file's version
+  // history). A cursor still names the order it continues, so decoding has to know the values;
+  // the sort request parameter of a drive listing accepts neither.
+  DELETED_AT("deletedAt"),
+  VERSION_NUMBER("versionNumber");
 
   private final String wire;
 
@@ -24,16 +29,15 @@ public enum SortField {
     throw new IllegalArgumentException("Unknown sort field: " + value);
   }
 
-  /** Used for the {@code sort} request parameter. */
+  /** Used for the {@code sort} request parameter of listings, which offer name and creation time. */
   public static SortField parseParameter(String raw, SortField fallback) {
     if (raw == null || raw.isBlank()) {
       return fallback;
     }
-    try {
+    if (NAME.wire.equals(raw) || CREATED_AT.wire.equals(raw)) {
       return fromWire(raw);
-    } catch (IllegalArgumentException exception) {
-      throw ApiException.badRequest(
-          "invalid_parameter", "Parameter 'sort' must be one of: name, createdAt.");
     }
+    throw ApiException.badRequest(
+        "invalid_parameter", "Parameter 'sort' must be one of: name, createdAt.");
   }
 }

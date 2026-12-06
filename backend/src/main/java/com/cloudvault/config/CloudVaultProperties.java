@@ -23,7 +23,8 @@ public record CloudVaultProperties(
     @NotNull @Valid Upload upload,
     @NotNull @Valid Cache cache,
     @NotNull @Valid RateLimit rateLimit,
-    @NotNull @Valid Share share) {
+    @NotNull @Valid Share share,
+    @NotNull @Valid Retention retention) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -112,4 +113,10 @@ public record CloudVaultProperties(
    * than {@code maxTtl}.
    */
   public record Share(@NotNull Duration defaultLinkTtl, @NotNull Duration maxTtl) {}
+  /**
+   * Recycle bin (Phase 8). A soft-deleted item stays restorable for {@code trashTtl} and is then
+   * purged; the sweeper runs every {@code sweepInterval} and looks at {@code batchSize} items.
+   */
+  public record Retention(
+      @NotNull Duration trashTtl, @NotNull Duration sweepInterval, @Positive int batchSize) {}
 }

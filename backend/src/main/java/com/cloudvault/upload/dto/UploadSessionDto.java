@@ -16,6 +16,7 @@ import java.util.UUID;
 public record UploadSessionDto(
     UUID id,
     UUID folderId,
+    UUID targetFileId,
     String fileName,
     String state,
     long size,
@@ -39,6 +40,7 @@ public record UploadSessionDto(
     return new UploadSessionDto(
         session.getId(),
         session.getTargetFolderId(),
+        session.getTargetFileId(),
         session.getIntendedName(),
         session.getState().name(),
         session.getTotalSize(),

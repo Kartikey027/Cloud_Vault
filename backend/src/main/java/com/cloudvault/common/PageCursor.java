@@ -1,6 +1,7 @@
 package com.cloudvault.common;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -48,15 +49,32 @@ public record PageCursor(
       throw invalid();
     }
     try {
-      return new PageCursor(
+      PageCursor cursor = new PageCursor(
           unescape(parts[1]),
           SortField.fromWire(parts[2]),
           SortOrder.fromWire(parts[3]),
           Integer.parseInt(parts[4]),
           UUID.fromString(parts[5]),
           unescape(parts[6]));
+      cursor.requireUsableKey();
+      return cursor;
     } catch (RuntimeException exception) {
       throw invalid();
+    }
+  }
+
+  /**
+   * The key is the value the listing continues from, so it has to be of the kind the sort
+   * implies: a timestamp, a version number, or any text for a name. A cursor that carries the
+   * wrong kind is malformed, not an error that surfaces later inside a query.
+   */
+  private void requireUsableKey() {
+    switch (sort) {
+      case CREATED_AT, DELETED_AT -> Instant.parse(key);
+      case VERSION_NUMBER -> Integer.parseInt(key);
+      case NAME -> {
+        // Any text is a possible name.
+      }
     }
   }
 

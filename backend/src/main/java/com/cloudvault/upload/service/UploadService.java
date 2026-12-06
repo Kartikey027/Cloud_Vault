@@ -133,11 +133,28 @@ public class UploadService {
 
   // ---- Create ---------------------------------------------------------------------------------
 
-  /** Validates the request, reserves quota and starts a multipart upload in the object store. */
+  /**
+   * Validates the request, reserves quota and starts a multipart upload in the object store.
+   * Without {@code fileId} the upload creates a new file; with it, a new version of that file.
+   */
   public UploadSessionDto create(UUID userId, CreateUploadRequest request) {
     CloudVaultProperties.Upload limits = properties.upload();
-    String name = Names.normalize(
-        request.fileName(), "fileName", "File name", properties.drive().maxNameLength());
+    UUID folderId = request.folderId();
+    UUID targetFileId = request.fileId();
+    if (folderId != null && targetFileId != null) {
+      throw ApiException.validation(
+          "folderId", "A new version of a file must not name a folder.");
+    }
+    // The name of a new file. A version upload has none: it keeps the name of the file it
+    // extends, which is read inside the transaction.
+    String requestedName = null;
+    if (targetFileId == null) {
+      if (request.fileName() == null || request.fileName().isBlank()) {
+        throw ApiException.validation("fileName", "File name is required.");
+      }
+      requestedName = Names.normalize(
+          request.fileName(), "fileName", "File name", properties.drive().maxNameLength());
+    }
     long size = request.size();
     if (size > limits.maxFileSize()) {
       throw new ApiException(
@@ -149,29 +166,18 @@ public class UploadService {
     int partCount = partCount(size, chunkSize);
     String checksum = normalizeChecksum(request.checksumSha256(), "checksumSha256");
     String contentType = resolveContentType(request.contentType());
-    UUID folderId = request.folderId();
     Instant now = now();
     UUID sessionId = UUID.randomUUID();
     String objectKey = ObjectKeys.random();
 
-    UploadSession session = new UploadSession(
-        sessionId,
-        userId,
-        folderId,
-        name,
-        Names.normalized(name),
-        size,
-        chunkSize,
-        partCount,
-        checksum,
-        contentType,
-        objectKey,
-        size,
-        now,
-        now.plus(limits.sessionTtl()));
-
-    tx.executeWithoutResult(status -> {
-      if (folderId != null) {
+    tx.execute(status -> {
+      String intendedName = requestedName;
+      if (targetFileId != null) {
+        // A version keeps the file's name: the session is described by what the file is called.
+        File target = files.findByIdAndOwnerId(targetFileId, userId)
+            .orElseThrow(() -> ApiException.notFound("File not found."));
+        intendedName = target.getDisplayName();
+      } else if (folderId != null) {
         folderService.requireFolder(userId, folderId);
       }
       long active = sessions.countByUserIdAndStateAndExpiresAtAfter(userId, UploadState.ACTIVE, now);
@@ -181,14 +187,35 @@ public class UploadService {
             "Too many uploads are already in progress. Finish or abort one first.");
       }
       quota.reserve(userId, size);
-      sessions.save(session);
+      UploadSession created = new UploadSession(
+          sessionId,
+          userId,
+          folderId,
+          targetFileId,
+          intendedName,
+          Names.normalized(intendedName),
+          size,
+          chunkSize,
+          partCount,
+          checksum,
+          contentType,
+          objectKey,
+          size,
+          now,
+          now.plus(limits.sessionTtl()));
+      sessions.save(created);
       audit.record(
           userId,
           AuditAction.UPLOAD_STARTED,
           AuditResourceType.UPLOAD,
           sessionId,
           AuditService.metadata(
-              "name", name, "folderId", folderId, "size", size, "partCount", partCount));
+              "name", intendedName,
+              "folderId", folderId,
+              "targetFileId", targetFileId,
+              "size", size,
+              "partCount", partCount));
+      return created;
     });
 
     String storageUploadId;
@@ -347,6 +374,10 @@ public class UploadService {
       throw ApiException.conflict(
           "upload.not_active",
           "The upload session ended before the file could be created.");
+    }
+    if ("target_file_missing".equals(outcome.failure())) {
+      throw ApiException.conflict(
+          "upload.target_file_missing", "The file this version belongs to no longer exists.");
     }
     throw ApiException.conflict(
         "upload.target_folder_missing", "The target folder no longer exists.");
@@ -578,17 +609,17 @@ public class UploadService {
     }
     queries.lockOwnerTree(userId);
     UUID folderId = session.getTargetFolderId();
+    UUID targetFileId = session.getTargetFileId();
     Instant now = now();
+    if (targetFileId != null) {
+      Optional<File> target = files.findByIdAndOwnerId(targetFileId, userId);
+      if (target.isEmpty()) {
+        return failTargetMissing(session, "target_file_missing", now);
+      }
+      return commitVersion(userId, session, target.get(), now);
+    }
     if (folderId != null && folders.findByIdAndOwnerId(folderId, userId).isEmpty()) {
-      session.markFailed("target_folder_missing", now);
-      quota.release(userId, session.getReservationBytes());
-      audit.record(
-          userId,
-          AuditAction.UPLOAD_FAILED,
-          AuditResourceType.UPLOAD,
-          sessionId,
-          AuditService.metadata("reason", "target_folder_missing"));
-      return new CommitOutcome(null, "target_folder_missing");
+      return failTargetMissing(session, "target_folder_missing", now);
     }
 
     UUID fileId = UUID.randomUUID();
@@ -630,6 +661,58 @@ public class UploadService {
     cache.evictOwnerAfterCommit(userId);
     coordination.forget(sessionId);
     return new CommitOutcome(FileDto.of(file), null);
+  }
+
+  /**
+   * Appends a version to a file that already exists: one new immutable row, and the file's pointer
+   * moves to it. The unique (file_id, version_number) index is the backstop if two completions for
+   * one file ever ran at once; the per-owner tree lock is what prevents that.
+   */
+  private CommitOutcome commitVersion(
+      UUID userId, UploadSession session, File file, Instant now) {
+    UUID fileId = file.getId();
+    UUID versionId = UUID.randomUUID();
+    int versionNumber = versions.findMaxVersionNumber(fileId) + 1;
+    versions.saveAndFlush(new FileVersion(
+        versionId,
+        fileId,
+        versionNumber,
+        session.getObjectKey(),
+        session.getTotalSize(),
+        session.getExpectedChecksum(),
+        session.getContentType(),
+        now));
+    file.attachVersion(versionId, now);
+    quota.commit(userId, session.getReservationBytes(), session.getTotalSize());
+    session.markCompleted(fileId, now);
+    parts.deleteBySessionId(session.getId());
+    audit.record(
+        userId,
+        AuditAction.FILE_VERSION_UPLOADED,
+        AuditResourceType.FILE,
+        fileId,
+        AuditService.metadata(
+            "name", file.getDisplayName(),
+            "size", session.getTotalSize(),
+            "versionId", versionId,
+            "versionNumber", versionNumber,
+            "uploadSessionId", session.getId()));
+    cache.evictOwnerAfterCommit(userId);
+    coordination.forget(session.getId());
+    return new CommitOutcome(FileDto.of(file), null);
+  }
+
+  /** The thing the upload was aiming at is gone: the session ends and the reservation returns. */
+  private CommitOutcome failTargetMissing(UploadSession session, String reason, Instant now) {
+    session.markFailed(reason, now);
+    quota.release(session.getUserId(), session.getReservationBytes());
+    audit.record(
+        session.getUserId(),
+        AuditAction.UPLOAD_FAILED,
+        AuditResourceType.UPLOAD,
+        session.getId(),
+        AuditService.metadata("reason", reason));
+    return new CommitOutcome(null, reason);
   }
 
   /** Marks a live session FAILED, releases its reservation and discards whatever the store holds. */

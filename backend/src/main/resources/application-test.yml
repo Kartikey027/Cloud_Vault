@@ -61,3 +61,6 @@ cloudvault:
     session-ttl: 1h
     # The sweeper is invoked directly by the tests that need it.
     sweep-interval: 1h
+  retention:
+    # The purge sweep is invoked directly by the tests that need it.
+    sweep-interval: 1h

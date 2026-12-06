@@ -96,6 +96,32 @@ public class QuotaService {
     }
   }
 
+  /**
+   * Removes bytes that are no longer stored, when a purge deletes versions. Fails without changing
+   * anything if the account does not hold them, so a purge can never drive usage below zero.
+   */
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void releaseUsed(UUID userId, long bytes) {
+    requireNonNegative(bytes);
+    if (bytes == 0) {
+      return;
+    }
+    int updated = jdbc.update(
+        """
+        UPDATE quota_accounts
+           SET used_bytes = used_bytes - ?,
+               version = version + 1,
+               updated_at = ?
+         WHERE user_id = ?
+           AND used_bytes >= ?
+        """,
+        bytes, now(), userId, bytes);
+    if (updated == 0) {
+      throw new IllegalStateException(
+          "Cannot release " + bytes + " used bytes: the account does not hold them.");
+    }
+  }
+
   private OffsetDateTime now() {
     return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
   }

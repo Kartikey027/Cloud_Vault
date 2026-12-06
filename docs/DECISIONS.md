@@ -525,3 +525,126 @@ listing pages are cached (ADR-008).
   happens to shares on an item that is purged for good (the row has no foreign key to clean it up).
 - An expiry is checked against the server clock; a link created just before an expiry boundary can
   be rejected as expired by the time it is opened. Clients should treat `share.not_found` as final.
+
+## ADR-010 — Versions, recycle bin and what counts toward quota
+
+**Status:** Accepted (2026-12-06, Phase 8)
+
+### Context
+
+PROJECT_SPEC §3 defines `FileVersion` (file id, version number, unique object key, size, checksum,
+content type, created at; unique per file and version number). §4 requires staged deletion — "mark
+metadata deleted, then asynchronously remove objects after retention/undo policy". §6 lists
+`GET /api/v1/files/{id}/versions` and `POST /api/v1/files/{id}/versions/{versionId}/restore`. §10
+makes "immutable version objects, restore, soft delete/retention" the scope of Phase 8, with the exit
+gate "restore test and quota accounting invariant". §15 asks for decisions on quota policy ("count
+current versions only or all retained versions") and on object deletion and retention ("immediate
+vs recycle-bin retention; orphan cleanup grace period").
+
+Until now every completed upload created a new file with version 1, a soft-deleted item was
+invisible forever (no restore, no purge), and `used_bytes` only ever grew. ADR-009 left two
+questions for this phase: what happens to shares when an item is restored, and what happens to them
+when it is purged.
+
+### Decision
+
+**Versions**
+
+- A new version is uploaded through the existing upload pipeline: `POST /api/v1/uploads` accepts an
+  optional `fileId`. With `fileId` the session targets that file — owned by the caller, not deleted
+  — instead of a folder. `folderId` must then be omitted and `fileName` is optional and ignored,
+  because a new version never renames or moves the file. Reservation, parts, completion and
+  idempotency are unchanged.
+- Completion writes one new `file_versions` row with `version_number = max + 1` and moves
+  `files.current_version_id` to it, under the per-owner tree lock the commit already takes. The
+  unique `(file_id, version_number)` index is the backstop.
+- A version row is immutable: it is inserted once and removed only together with its file. A
+  database trigger rejects `UPDATE` on `file_versions`, so the invariant does not depend on
+  application code.
+- Restoring a version moves the pointer back. It does not copy the object and does not create a new
+  version number, so history stays the list of versions that were uploaded and the current version
+  number may move backwards. Restoring the version that is already current is a no-op.
+- `GET /api/v1/files/{id}/versions` is readable by the owner and by anyone who holds an active
+  share on the file or on a folder above it; it is keyset-paginated, newest first. Restore is
+  owner-only; anybody else gets `404`.
+
+**Recycle bin**
+
+- `DELETE /api/v1/files/{id}` and `DELETE /api/v1/folders/{id}` keep their meaning: the item moves
+  to the recycle bin. It stays there for `cloudvault.retention.trash-ttl` (30 days by default) and
+  is then purged by a scheduled sweep every `cloudvault.retention.sweep-interval` (1 hour by
+  default).
+- `GET /api/v1/trash` lists what the caller deleted, newest first. An item is listed only when the
+  folder containing it is not itself in the bin, so a deleted folder appears once rather than once
+  per descendant. Each entry carries `purgeAt`.
+- `POST /api/v1/files/{id}/restore` and `POST /api/v1/folders/{id}/restore` are owner-only.
+  Restoring a folder restores its whole subtree. A restore fails with `409 restore.parent_deleted`
+  when the containing folder is in the bin, and with `409 folder.name.duplicate` when a live
+  sibling has taken the folder's name. Restoring something that is not in the caller's bin is
+  `404`, like every other "not yours, not there" answer.
+- Two folders inside one subtree can only collide when both were deleted, one after the other, with
+  the same name. The first one restored wins and the other stays in the bin, where it can be
+  restored once the first has been renamed; the alternative, failing the whole restore, would
+  leave the parent unrestorable and its children unreachable.
+- Purge deletes the rows in one transaction per item and removes the objects afterwards, best
+  effort. Metadata goes first on purpose: a failed object deletion leaves an orphan that the
+  Phase 9 reconciliation job can reclaim, whereas a row without its object would be a broken file.
+  An item whose transaction fails is skipped and retried on the next run.
+- Purging an item removes its share rows. It also ends the uploads that pointed at it: a session
+  that still holds a reservation is expired and its reservation released, the completed session that
+  created the item is deleted (its row would keep the file from going), and a session that had
+  already ended is only detached from the item. Foreign keys are why none of the three can be left
+  pointing at a row that is gone.
+- There is no "empty the bin now" endpoint and no way to delete a single version in this phase.
+
+**Shares** — A share on a soft-deleted item is inactive, as since Phase 7. Restoring the item makes
+its still-active shares work again, because authorisation is computed from the current rows; a
+share that was revoked or has expired stays dead. Purging the item deletes its shares.
+
+**Quota**
+
+- `used_bytes` counts every version of every file the user still has, including files in the
+  recycle bin: `used_bytes = Σ file_versions.size_bytes` over the user's files. Reservations are
+  unchanged. The invariant is stated once and checked by a test that runs the whole sequence of
+  operations and compares the counters with the rows.
+- Therefore uploading a version adds its size, restoring an older version changes nothing, moving
+  an item to the bin or back changes nothing, and purge subtracts the sizes of the versions it
+  removes. The invariant is one equality that a test checks after every operation.
+- Deleting a file does not free quota; the bytes are released when the retention window ends.
+
+### Alternatives considered
+
+- **Count only the current version of live files.** A delete would free space at once, which looks
+  generous, but every delete, restore, version upload and version restore would have to adjust
+  `used_bytes`, a restore could fail for lack of quota, and the bin would hold bytes nobody pays
+  for. Counting what is actually stored is simpler to prove and matches existing behaviour:
+  soft-deleted items have always kept their bytes.
+- **Count live files' versions but not the recycle bin.** Makes "delete" free quota immediately
+  while the bytes are still stored for 30 days, and makes restore conditional on quota.
+- **Restore by copying the old version into a new version** (linear history). It costs an object
+  copy or a duplicate row and makes version numbers diverge from uploads; moving the pointer is
+  enough to "make this the current content".
+- **Purge objects before the rows.** A failed transaction would leave a restorable row whose object
+  is gone.
+- **Restore only what was deleted together with the folder.** Needs a deletion-batch id on every
+  row; restoring the whole subtree is predictable and is what "restore folder" is expected to do.
+- **Immediate hard delete behind `DELETE`.** Loses the undo window §4 asks for.
+- **An `EDIT` share level** (a recipient uploads a new version). Still open: it needs a rule for who
+  owns and pays for a version a recipient uploaded, and for what a recipient may delete. Shares
+  stay read-only.
+
+### Consequences
+
+- Storage cost and quota stay in step: the recycle bin is a grace period, not free space. A user
+  who needs space immediately cannot get it until purge; an "empty bin" action can be added later
+  without changing the accounting.
+- Old versions count. There is no way to drop one version and keep the rest; the file must be
+  purged.
+- `file_versions` can no longer be corrected in place by a migration; a fix is a new row or a
+  delete and reinsert.
+- The purge sweep is the first scheduled task that deletes user data. It works on trash roots only,
+  re-checks each item under the owner's tree lock and commits one item at a time, so several
+  instances can run it and a concurrent restore always wins.
+- Purge leaves `FILE_PURGED` / `FOLDER_PURGED` audit events. A session that was still live when
+  its target was purged stays in the table as an expired session without a target, so its
+  `UPLOAD_EXPIRED` event and its state still make sense together.

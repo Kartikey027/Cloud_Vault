@@ -8,6 +8,7 @@ import com.cloudvault.drive.dto.FolderDto;
 import com.cloudvault.drive.dto.FolderPatchRequest;
 import com.cloudvault.drive.service.DriveListingService;
 import com.cloudvault.drive.service.FolderService;
+import com.cloudvault.drive.service.TrashService;
 import com.cloudvault.identity.security.AuthenticatedUser;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -32,16 +33,19 @@ public class FolderController {
 
   private final FolderService folderService;
   private final DriveListingService listingService;
+  private final TrashService trashService;
   private final PatchFieldParser patchParser;
   private final CloudVaultProperties properties;
 
   public FolderController(
       FolderService folderService,
       DriveListingService listingService,
+      TrashService trashService,
       PatchFieldParser patchParser,
       CloudVaultProperties properties) {
     this.folderService = folderService;
     this.listingService = listingService;
+    this.trashService = trashService;
     this.patchParser = patchParser;
     this.properties = properties;
   }
@@ -104,5 +108,12 @@ public class FolderController {
       @AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID folderId) {
     folderService.delete(AuthenticatedUser.require(user).id(), folderId);
     return ResponseEntity.noContent().build();
+  }
+
+  @PostMapping("/{folderId}/restore")
+  @Operation(summary = "Restore a folder and everything below it from the recycle bin")
+  public FolderDto restore(
+      @AuthenticationPrincipal AuthenticatedUser user, @PathVariable UUID folderId) {
+    return trashService.restoreFolder(AuthenticatedUser.require(user).id(), folderId);
   }
 }

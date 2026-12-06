@@ -23,7 +23,7 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThat(rows).isNotEmpty();
     assertThat(rows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
     assertThat(rows).extracting(row -> String.valueOf(row.get("version")))
-        .containsExactly("1", "2", "3", "4", "5");
+        .containsExactly("1", "2", "3", "4", "5", "6");
   }
 
   @Test
@@ -67,6 +67,50 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThatThrownBy(() -> insertVersionRow(fileId, 1, ObjectKeys.random()))
         .isInstanceOf(DataIntegrityViolationException.class);
     insertVersionRow(fileId, 2, ObjectKeys.random());
+  }
+
+  @Test
+  void versionRowsCannotBeChangedOnceWritten() {
+    UUID ownerId = insertUser("immutable@example.com");
+    UUID fileId = insertFileRow(ownerId, "report.txt");
+    UUID versionId = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO file_versions (id, file_id, version_number, object_key, size_bytes) "
+            + "VALUES (?, ?, 1, ?, 10)",
+        versionId, fileId, ObjectKeys.random());
+    // Restoring a version moves the pointer on the file; the version row itself is never rewritten.
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE file_versions SET size_bytes = 20 WHERE id = ?", versionId))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE file_versions SET object_key = ? WHERE id = ?", ObjectKeys.random(), versionId))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    // Deleting the row is how a purge removes it, and that stays possible.
+    jdbc.update("DELETE FROM file_versions WHERE id = ?", versionId);
+    assertThat(jdbc.queryForObject(
+        "SELECT count(*) FROM file_versions WHERE id = ?", Integer.class, versionId)).isZero();
+  }
+
+  @Test
+  void anUploadSessionTargetsEitherAFolderOrAFile() {
+    UUID ownerId = insertUser("targets@example.com");
+    UUID folderId = UUID.randomUUID();
+    insertFolderRow(folderId, ownerId, null, "Docs", "docs");
+    UUID fileId = insertFileRow(ownerId, "report.txt");
+    // A session that names a folder and a file at once is rejected.
+    assertThatThrownBy(() -> jdbc.update(
+        "INSERT INTO upload_sessions (id, user_id, target_folder_id, target_file_id, intended_name, "
+            + "normalized_name, total_size, chunk_size, part_count, content_type, object_key, "
+            + "reservation_bytes, expires_at) "
+            + "VALUES (?, ?, ?, ?, 'notes.txt', 'notes.txt', 10, 5, 2, 'text/plain', ?, 10, "
+            + "now() + interval '1 hour')",
+        UUID.randomUUID(), ownerId, folderId, fileId, ObjectKeys.random()))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    // Either one alone is fine, and a session cannot point at a file that does not exist.
+    insertSessionRow(ownerId, folderId, null);
+    insertSessionRow(ownerId, null, fileId);
+    assertThatThrownBy(() -> insertSessionRow(ownerId, null, UUID.randomUUID()))
+        .isInstanceOf(DataIntegrityViolationException.class);
   }
 
   @Test
@@ -182,12 +226,18 @@ class MigrationIT extends AbstractIntegrationTest {
   }
 
   private UUID insertSessionRow(UUID userId) {
+    return insertSessionRow(userId, null, null);
+  }
+
+  private UUID insertSessionRow(UUID userId, UUID targetFolderId, UUID targetFileId) {
     UUID id = UUID.randomUUID();
     jdbc.update(
-        "INSERT INTO upload_sessions (id, user_id, intended_name, normalized_name, total_size, "
-            + "chunk_size, part_count, content_type, object_key, reservation_bytes, expires_at) "
-            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + interval '1 hour')",
-        id, userId, "notes.txt", "notes.txt", 10L, 5, 2, "text/plain", ObjectKeys.random(), 10L);
+        "INSERT INTO upload_sessions (id, user_id, target_folder_id, target_file_id, intended_name, "
+            + "normalized_name, total_size, chunk_size, part_count, content_type, object_key, "
+            + "reservation_bytes, expires_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + interval '1 hour')",
+        id, userId, targetFolderId, targetFileId, "notes.txt", "notes.txt", 10L, 5, 2,
+        "text/plain", ObjectKeys.random(), 10L);
     return id;
   }
 
