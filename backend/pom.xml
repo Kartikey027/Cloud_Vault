@@ -23,7 +23,7 @@
     <springdoc.version>3.2.1</springdoc.version>
     <embedded-postgres.version>2.2.2</embedded-postgres.version>
     <!-- PostgreSQL 18 binaries for the Docker-free integration test mode. -->
-    <embedded-postgres-binaries.version>18.7.0</embedded-postgres.version>
+    <embedded-postgres-binaries.version>18.7.0</embedded-postgres-binaries.version>
     <!-- S3 client used by the storage adapter (Phase 4). -->
     <awssdk.version>2.59.16</awssdk.version>
   </properties>
