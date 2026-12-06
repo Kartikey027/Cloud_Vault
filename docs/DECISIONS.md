@@ -351,3 +351,84 @@ and PostgreSQL leaves something that can be repaired rather than a reservation h
   only when the client declared one.
 - Deleting a file does not reduce `used_bytes` yet: soft-deleted items keep their bytes until the
   recycle bin and retention rules exist (Phase 8).
+
+
+## ADR-008 — Redis is disposable: generation-keyed listing cache, fail-open rate limiting
+
+**Status:** Accepted (2026-12-06, Phase 6)
+
+### Context
+
+PROJECT_SPEC §5 gives Redis key patterns: `cv:filemeta:{fileId}` for metadata, a worker lease
+`cv:job:{jobId}:lease` with a fencing token, idempotency `cv:idem:{userId}:{key}`, Pub/Sub for
+cache invalidation at-most-once, and no long-lived caching of authorisation decisions. Phase 6 has
+to deliver a metadata cache, rate limiting and upload coordination, and the phase exit gate
+requires documented, tested behaviour during a Redis outage.
+
+The read-heavy paths are not single files: they are listing and search pages assembled from many
+rows. The project also runs more than one backend instance in production (Phase 14), so an
+in-memory cache or limiter would be wrong, and Pub/Sub invalidation is at-most-once.
+
+### Decision
+
+- **PostgreSQL stays authoritative; Redis is disposable.** No feature fails because Redis is
+  unavailable, and no Redis key is the only copy of anything. Redis is excluded from the health
+  endpoint (`management.health.redis.enabled: false`), so readiness never depends on it.
+- **The listing cache is keyed by owner generation instead of `cv:filemeta:{fileId}`.** A page is
+  cached under `cv:cache:listing:{ownerId}:{generation}:{hash(scope, sort, order, limit, cursor)}`.
+  An owner's generation is bumped with `INCR cv:cache:gen:{ownerId}` after every folder or file
+  mutation and every completed upload, which makes all of that owner's pages unreachable in one
+  atomic step. The bump is deferred to after the transaction commits, and the generation is read
+  before the query, so a reader cannot cache pre-commit data under the new generation. An owner
+  without a counter is at generation 0, so the first bump is never a no-op.
+- **Entries always expire.** Every page has a short TTL (30 s by default), which is the bound on
+  staleness in the one case where a bump is lost: Redis failing at the moment a mutation commits.
+- **Rate limiting fails open.** The counter is a fixed window incremented by one Lua script that
+  also sets the expiry, keyed by scope, caller and window start. If Redis cannot be consulted the
+  request is allowed and a sampled warning is logged. The limiter is abuse control, not an
+  authorisation boundary. There is no in-memory fallback.
+- **Upload coordination keys are hints.** `cv:upload:{sessionId}:coord` and
+  `cv:upload:{sessionId}:progress` have a short TTL renewed on activity, are deleted when the
+  session ends, and are reconstructed by the next activity. `GET /api/v1/uploads/{id}` omits the
+  hint fields when they are missing.
+- **Nothing about authorisation is cached.** Ownership is checked against PostgreSQL on every
+  request, as before.
+
+### Alternatives considered
+
+- **Per-file cache with `DEL` on update (the literal spec key).** Correct for `GET /files/{id}`,
+  which this phase does not add, but a listing page depends on many rows. Invalidating pages would
+  need key scans or Pub/Sub, and a lost message leaves stale pages until the TTL.
+- **Pub/Sub invalidation.** At-most-once by design, so every instance must still treat the TTL as
+  the bound; it adds a second failure mode (a subscriber that stops) for no gain over a
+  generation counter that every instance reads from Redis itself.
+- **Fail closed for rate limiting.** A Redis outage would become a total API outage for a control
+  that only limits abuse. Sign-in still requires the correct password, and the limiter is not what
+  makes it safe.
+- **Sliding window or token bucket.** Smoother at the boundary, but more state and more script
+  complexity. A fixed window can admit up to twice the limit across a boundary, which is acceptable
+  for abuse control at these limits.
+- **Deferring invalidation to a background job.** Leaves a window in which every instance serves
+  the old data; the generation bump is immediate and atomic.
+
+### Consequences
+
+- `cv:filemeta:{fileId}` is not used. File metadata is read from PostgreSQL on every request; if a
+  per-file cache is needed later it must use the same generation scheme so one mechanism covers
+  both.
+- The worst case for stale listings is one TTL (30 s), and only when a mutation commits while Redis
+  is unavailable. The outage test proves the more common case: with Redis unreachable, listings
+  come from PostgreSQL and changes are visible at once.
+- Keys of superseded generations are never deleted; they expire. A user who mutates constantly can
+  hold a few generations' worth of pages for at most the TTL.
+- A caller can send up to twice the configured limit in a burst across a window boundary. Limits
+  are per user for authenticated calls and per remote address for anonymous ones; forwarded
+  headers are not trusted until the deployment is configured for it (Phase 14).
+- Every rate-limited response exposes the limit and the remaining budget, which helps legitimate
+  clients back off and gives an attacker the same information. Acceptable at these limits.
+- There is no account lockout. The `auth` scope (30 requests/min per remote address) is the only
+  brute-force throttle, and it fails open while Redis is down. Lockout or progressive delay belongs
+  in Phase 13 (hardening).
+- Phase 9 must follow the same rules for `cv:job:{jobId}:lease`: the job row in PostgreSQL is
+  authoritative, the lease is short-lived and carries a fencing token, and losing it only costs
+  throughput.

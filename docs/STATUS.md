@@ -5,9 +5,9 @@
 
 ```text
 PROJECT: CloudVault
-CURRENT PHASE: 5 — Upload sessions (Phases 0–5 complete)
+CURRENT PHASE: 6 — Redis integration (Phases 0–6 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: b6138b9 (CI green: 128 tests in both database modes)
+LAST VERIFIED COMMIT: c50467f (CI green: 151 tests in both database modes)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -15,7 +15,7 @@ FILES CHANGED: see below
 TESTS RUN: see below
 KNOWN BUGS / RISKS: see below
 CONTRACTS THAT MUST NOT CHANGE: see below
-NEXT TASK: Phase 6 — Redis integration (docs/phases/phase-06.md)
+NEXT TASK: Phase 7 — Sharing and permissions (docs/phases/phase-07.md)
 ACCEPTANCE CRITERIA: see below
 DO NOT: introduce Kafka, rewrite completed phases, invent test results, or change public contracts without an ADR.
 ```
@@ -30,10 +30,12 @@ DO NOT: introduce Kafka, rewrite completed phases, invent test results, or chang
 | 3 — Drive metadata | complete | DB-backed integration tests and authorization cases | `FolderIT`, `FileIT`, `ListingIT`, `ActivityIT` |
 | 4 — Object storage adapter | complete | Upload/download smoke test; credentials server-side | `StorageProviderIT`, ADR-006 |
 | 5 — Upload sessions | complete | Retry/resume/duplicate completion tests; no whole-file buffering | `UploadSessionIT`, `UploadQuotaIT`, `UploadRecoveryIT`, `DownloadIT`, ADR-007 |
-| 6–14 | not started | — | prompts in `docs/phases/` |
+| 6 — Redis integration | complete | TTL/invalidation and rate-limit tests; Redis outage behaviour documented and tested | `ListingCacheIT`, `ListingCacheTtlIT`, `RateLimitIT`, `RedisOutageIT`, ADR-008 |
+| 7–14 | not started | — | prompts in `docs/phases/` |
 
-Phases 0–3 were merged into `main` through PR #1; Phases 4–5 are on
-`arena/c3d94cc9-cloud-vault`, which is a fast-forward of `main` plus two phases.
+Phases 0–3 were merged into `main` through PR #1; Phases 4–6 are on
+`arena/c3d94cc9-cloud-vault`, which is a fast-forward of `main` plus three phases. No pull request
+is open for them.
 
 ## Implemented
 
@@ -62,6 +64,11 @@ Phases 0–3 were merged into `main` through PR #1; Phases 4–5 are on
   FileVersion in one transaction, a scheduled sweeper that expires abandoned sessions and finishes
   interrupted finalizations, and an authorised download endpoint — ADR-007. `V4` adds
   `upload_sessions`, `upload_parts`, `file_versions` and the `files.current_version_id` foreign key.
+- **Phase 6** — listing and search pages cached in Redis (cache-aside, 30 s TTL, invalidated per
+  owner by a generation counter bumped after commit), atomic fixed-window rate limiting with four
+  scopes that fails open, and short-lived upload-coordination hints — ADR-008,
+  `docs/ARCHITECTURE.md` §9. Redis is excluded from the health endpoint; `RedisOutageIT` proves
+  every feature degrades.
 
 ## Files changed
 
@@ -75,6 +82,8 @@ Phases 0–3 were merged into `main` through PR #1; Phases 4–5 are on
 | Storage | `backend/src/main/java/com/cloudvault/storage/` |
 | Upload | `backend/src/main/java/com/cloudvault/upload/` |
 | Versions / quota | `backend/src/main/java/com/cloudvault/versions/`, `…/quota/` |
+| Cache | `backend/src/main/java/com/cloudvault/cache/` |
+| Rate limiting | `backend/src/main/java/com/cloudvault/ratelimit/` |
 | Audit | `backend/src/main/java/com/cloudvault/audit/` |
 | Tests | `backend/src/test/java/com/cloudvault/` |
 | CI | `.github/workflows/ci.yml`, `.github/scripts/ci_report.py` |
@@ -87,37 +96,49 @@ run locally. Verification happened in GitHub Actions (workflow `CI`).
 
 | Command (run by CI) | Commit | `CLOUDVAULT_TEST_DB` | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | `b6138b9` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3`) | 128 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | `b6138b9` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3`) | 128 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `c50467f` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 151 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `c50467f` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 151 run, 0 failures, 0 errors, 0 skipped |
 
-CI run `47673634821`; reports are the `backend-test-report (<mode>)` check runs on the commit.
-To reproduce locally: `cd backend && mvn verify` (auto mode), or
-`CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage tests are then
-skipped, so use Docker to reproduce the counts above.
+Reports are the `backend-test-report (<mode>)` check runs on the commit (testcontainers
+`146167187881`, embedded `146167059340`). To reproduce locally: `cd backend && mvn verify`
+(auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
+Redis tests are then skipped, so use Docker to reproduce the counts above.
 
 Test methods per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `MigrationIT` 8, `AuthIT` 15,
 `SecurityIT` 9, `FolderIT` 14 (one is parameterised over 7 names), `FileIT` 6, `ListingIT` 11,
 `ActivityIT` 5, `StorageProviderIT` 11, `UploadSessionIT` 21, `UploadQuotaIT` 3,
-`UploadRecoveryIT` 5, `DownloadIT` 4. All are integration tests; there are no unit tests (`*Test`)
-yet.
+`UploadRecoveryIT` 5, `DownloadIT` 4, `ListingCacheIT` 7, `ListingCacheTtlIT` 1,
+`RateLimitInterceptorTest` 2 (unit), `RateLimitIT` 2, `RateLimitWindowIT` 1, `AuthRateLimitIT` 1,
+`UploadRateLimitIT` 1, `RedisOutageIT` 4, `UploadCoordinationIT` 4.
 
-Earlier commits on this branch were red and were fixed (see `git log`): a malformed POM tag, a
-`ListParts` marker type, S3Mock's `400` for an unknown upload id, a helper-name clash and one
-over-strict assertion. The commit that updates this file changes documentation only.
+Commits of this phase: `21b2c49` (implementation), `29fb45f` (test compile fix), `70b8907`
+(the first invalidation was a no-op because a missing generation key and the first `INCR` both
+meant 1), `c50467f` (test expectations). Every commit before `c50467f` was red and was fixed; see
+`git log`. The commit that updates this file changes documentation and the `prod` profile only.
 
 ## Known bugs / risks
 
 - **Not run against the local Compose stack.** The application has only been exercised by CI
-  against real PostgreSQL (container and embedded) and S3Mock. The `dev` profile and
+  against real PostgreSQL (container and embedded), S3Mock and Redis. The `dev` profile and
   `infra/docker-compose.yml` have not been started end to end by an agent.
+- **A lost invalidation leaves stale listings for up to one TTL (30 s).** This happens only when
+  Redis is unavailable at the moment a mutation commits. While Redis is unreachable nothing is
+  read from the cache at all.
+- **Rate limiting fails open, and there is no account lockout.** During a Redis outage the `auth`
+  scope does not throttle sign-in attempts. Lockout or progressive delay belongs in Phase 13.
+- **Rate limits are per remote address for anonymous callers.** Behind a reverse proxy every
+  caller shares the proxy's address until forwarded headers are trusted (Phase 14).
+- **A burst can reach twice the configured limit across a window boundary** (fixed windows).
+- **Stale cache generations are never deleted.** They expire by TTL, so a user who mutates
+  constantly can leave a few generations of pages in Redis for up to 30 s.
 - **S3Mock does not enforce presigned URLs** (signature, expiry, HTTP verb) and implements no
   bucket CORS. Scope and `X-Amz-Expires` are asserted at the application layer; browser-direct
   uploads must be verified against a stricter store in Phase 11. The API-proxied part upload is
   the fallback and is covered.
-- **Object-storage tests need Docker.** Without it they are skipped, so a machine without Docker
-  reports fewer tests rather than failing.
-- **No unit tests.** Cursor encoding, name normalisation, chunk arithmetic and the listing page
-  assembly are only covered through integration tests.
+- **Object-storage and Redis tests need Docker.** Without it they are skipped, so a machine without
+  Docker reports fewer tests rather than failing.
+- **Few unit tests.** Only `RateLimitInterceptorTest`; cursor encoding, name normalisation, chunk
+  arithmetic and listing page assembly are covered through integration tests only.
 - **Deleting a file does not reduce `used_bytes`.** Soft-deleted items keep their bytes until the
   recycle bin and retention rules exist (Phase 8).
 - **A file row without a version answers `409 file.no_content`** on download. Only rows seeded by
@@ -138,8 +159,9 @@ over-strict assertion. The commit that updates this file changes documentation o
 
 - The API paths and methods in `docs/PROJECT_SPEC.md` §6, including the v1.1 additions
   `POST /api/v1/auth/refresh` and `GET /api/v1/folders/root/children`.
-- The error `code` values and the problem-document shape (`docs/ARCHITECTURE.md` §4), and the
-  upload/storage codes listed in `docs/ARCHITECTURE.md` §8.
+- The error `code` values and the problem-document shape (`docs/ARCHITECTURE.md` §4), the
+  upload/storage codes in `docs/ARCHITECTURE.md` §8, and `429 rate_limited` with
+  `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `Retry-After`.
 - The `users`, `quota_accounts`, `auth_sessions`, `audit_events`, `folders`, `files`,
   `file_versions`, `upload_sessions` and `upload_parts` columns and constraints created by
   `V2`/`V3`/`V4`; later phases add migrations, they do not edit these.
@@ -148,6 +170,8 @@ over-strict assertion. The commit that updates this file changes documentation o
   one object and one action.
 - Quota semantics: reserve on creation, release exactly once on abort/expiry/failure, turn into
   usage on completion; `used_bytes + reserved_bytes <= quota_bytes` is enforced in the database.
+- PostgreSQL is authoritative for everything; Redis holds only disposable state and its key layout
+  (`cv:cache:*`, `cv:rl:*`, `cv:upload:*`) follows ADR-008. No authorisation decision is cached.
 - The refresh-cookie attributes (`HttpOnly`, `SameSite=Lax`, path `/api/v1/auth`) and the rule
   that only token hashes are stored.
 - Cursor strings are opaque to clients; the internal encoding may change, the behaviour may not.
@@ -156,25 +180,28 @@ over-strict assertion. The commit that updates this file changes documentation o
 
 ## Next task
 
-Implement **Phase 6 — Redis integration** from `docs/phases/phase-06.md`: a cache-aside metadata
-cache with a short TTL that is invalidated on every update (PostgreSQL stays authoritative), atomic
-rate limiting with a documented failure policy, short-lived upload-coordination keys that can be
-reconstructed from PostgreSQL, and tests for TTL, invalidation and rate limits plus a documented,
-tested Redis-outage behaviour. Redis is already running in `infra/docker-compose.yml`; the backend
-does not use it yet. Record an ADR if the failure policy or any key layout changes a contract.
+Implement **Phase 7 — Sharing & permissions** from `docs/phases/phase-07.md`: shares with a
+user and link shares that store only token hashes, expiry and revocation that fail closed,
+server-side permission checks on every operation, downloads authorised before a presigned URL
+is issued, audit events for sharing actions, and a permission-matrix test. Read
+`docs/PROJECT_SPEC.md` §4 (security invariants), §5 (no long-lived caching of authorisation)
+and §6 (API contract), `docs/ARCHITECTURE.md` §6 and §9, and ADR-008 first. The open question
+in `docs/PROJECT_SPEC.md` §14 about quota for retained versions is a Phase 8 decision.
 
-## Acceptance criteria (Phase 5)
+## Acceptance criteria (Phase 6)
 
-- [x] Upload sessions can be created, resumed, completed and aborted; parts are idempotent by
-      session and part number — `UploadSessionIT`.
-- [x] Quota is reserved transactionally on creation and released on abort, expiry and failure;
-      reserved + used never exceeds quota — `UploadQuotaIT` (including two concurrent
-      reservations for the same bytes), `MigrationIT` (database constraint).
-- [x] Completion validates parts, sizes and checksums, is idempotent, and writes File + FileVersion
-      atomically — `UploadSessionIT`, `UploadRecoveryIT`.
-- [x] Data is streamed or uploaded directly to object storage; the application never buffers a
-      whole file — 8 KiB streaming with a hard per-part limit (`UploadService`), presigned direct
-      upload (`UploadSessionIT.completesPartsUploadedStraightToObjectStorage`).
-- [x] Retry, resume and duplicate-completion tests pass — `UploadSessionIT`.
-- [x] A storage/DB inconsistency is reconcilable — `UploadRecoveryIT` (interrupted finalization
-      before and after assembly, lost parts, sweeper), `docs/ARCHITECTURE.md` §8.
+- [x] Metadata cache is cache-aside with a short TTL and invalidated on every update; PostgreSQL
+      stays authoritative — `ListingCacheIT` (7 tests: folder and file mutations, upload commit,
+      per-user isolation, search scopes), `ListingCacheTtlIT` (expiry makes PostgreSQL
+      authoritative again), `UploadCoordinationIT.completingAnUploadInvalidatesCachedListings`.
+- [x] Rate limiting is atomic and has a documented failure policy — `RedisRateLimiter` (one Lua
+      script for `INCR` + `PEXPIRE`), `RateLimitIT` (concurrent requests never exceed the limit),
+      `RateLimitWindowIT`, `AuthRateLimitIT`, `UploadRateLimitIT` (separate budgets),
+      `RateLimitInterceptorTest` (scope selection); ADR-008.
+- [x] Upload coordination and worker hints use short-lived keys that can be reconstructed —
+      `UploadCoordinationIT` (hints appear, are lost without affecting the upload, are removed on
+      abort and expiry).
+- [x] Behaviour during a Redis outage is documented and tested — `RedisOutageIT` (listings fall
+      back to PostgreSQL, limiter fails open, hints absent, health `UP`);
+      `docs/ARCHITECTURE.md` §9; ADR-008.
+- [x] TTL, invalidation and rate-limit tests pass — 151 tests green in both CI database modes.

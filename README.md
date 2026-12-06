@@ -5,8 +5,9 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–5 are complete (constitution, backend foundation, identity and security,
-> drive metadata, object storage, upload sessions). See [`docs/STATUS.md`](docs/STATUS.md) for the
+> **Status:** Phases 0–6 are complete (constitution, backend foundation, identity and security,
+> drive metadata, object storage, upload sessions, Redis integration). See
+> [`docs/STATUS.md`](docs/STATUS.md) for the
 > current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
 ## What exists today
@@ -19,7 +20,8 @@ source of truth. Kafka is deliberately excluded.
 | Folder tree, file metadata, cursor-paginated listing, rename / move / soft delete, search, activity | Done (Phase 3) |
 | S3-compatible object storage behind `StorageProvider`, presigned URLs | Done (Phase 4) |
 | Resumable multipart uploads, quota reservation, checksums, authorised downloads | Done (Phase 5) |
-| Redis, sharing, versions and recycle bin, background workers, frontend, deployment | Not started (Phases 6–14) |
+| Listing cache, rate limiting and upload coordination hints on Redis | Done (Phase 6) |
+| Sharing, versions and recycle bin, background workers, frontend, deployment | Not started (Phases 7–14) |
 
 ## Repository layout
 
@@ -27,7 +29,7 @@ source of truth. Kafka is deliberately excluded.
 .
 ├── backend/                      Spring Boot modular monolith (Java 21)
 │   ├── src/main/java/com/cloudvault/
-│   ├── src/main/resources/db/migration/   Flyway migrations (V1, V2, V3)
+│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V4)
 │   └── src/test/java/                      Unit tests (*Test) and integration tests (*IT)
 ├── frontend/                     React + TypeScript SPA (Phase 10)
 ├── infra/
@@ -47,8 +49,8 @@ source of truth. Kafka is deliberately excluded.
 - JDK 21
 - Maven 3.9+
 - Docker — optional. It is needed for the local PostgreSQL / Redis / object store, for the
-  Testcontainers test mode and for the object-storage tests; the `embedded` database mode runs
-  without it and the object-storage tests are then skipped.
+  Testcontainers test mode and for the object-storage and Redis tests; the `embedded` database
+  mode runs without it and those tests are then skipped.
 
 ## Quick start
 

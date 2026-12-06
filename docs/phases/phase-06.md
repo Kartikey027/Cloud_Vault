@@ -1,6 +1,6 @@
 # Phase 6 — Redis integration
 
-**Status:** not started  
+**Status:** complete (2026-12-06)  
 **Depends on:** Phase 5  
 **Scope (PROJECT_SPEC §10):** Cache-aside, rate limiting, ephemeral coordination, Redis config/tests  
 **Exit gate:** TTL/invalidation and rate-limit tests; Redis outage behavior documented
@@ -23,6 +23,26 @@ Acceptance criteria:
 
 At completion report changed files, commands/tests and results, unresolved issues, and exact next phase.
 Do not fabricate tests or silently change architecture.
+
+## Result
+
+Implemented on `arena/c3d94cc9-cloud-vault` and verified in GitHub Actions: 151 tests in both
+database modes, 0 failures, 0 errors, 0 skipped.
+
+- **Cache** — `cache/` (`MetadataCache`, `RedisMetadataCache`, `NoOpMetadataCache`, `CacheKeys`,
+  `CacheConfig`). Cache-aside around listing and search with a 30 s TTL, invalidated per owner by
+  a generation counter that is bumped after commit. `docs/ARCHITECTURE.md` §9.
+- **Rate limiting** — `ratelimit/` (`RateLimiter`, `RedisRateLimiter`, `RateLimitInterceptor`,
+  `RateLimitConfig`). Atomic fixed windows in one Lua script, four scopes, fail open.
+- **Upload coordination** — `upload/service/UploadCoordination` with Redis and no-op
+  implementations; short-lived hints returned by `GET /api/v1/uploads/{id}`.
+- **Outage behaviour** — `RedisOutageIT` runs the whole class against a closed port: listings fall
+  back to PostgreSQL, the limiter allows requests, hints are absent, health stays `UP`.
+- **Deviation from the spec's key layout** (`cv:filemeta:{fileId}`): ADR-008 records why the
+  listing cache is keyed by owner generation instead.
+- **Tests** — `ListingCacheIT` 7, `ListingCacheTtlIT` 1, `RateLimitInterceptorTest` 2 (unit),
+  `RateLimitIT` 2, `RateLimitWindowIT` 1, `AuthRateLimitIT` 1, `UploadRateLimitIT` 1,
+  `RedisOutageIT` 4, `UploadCoordinationIT` 4.
 
 ## Read first
 

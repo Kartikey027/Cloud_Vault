@@ -1,6 +1,6 @@
 # CloudVault — Architecture
 
-Living document. Last updated 2026-12-06 (end of Phase 3).
+Living document. Last updated 2026-12-06 (end of Phase 6).
 The product contract lives in [`PROJECT_SPEC.md`](PROJECT_SPEC.md); this file describes how the
 system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.md).
 
@@ -26,7 +26,8 @@ system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.m
 - **PostgreSQL** is authoritative for users, sessions, metadata, permissions, quotas, upload state,
   versions and audit.
 - **Object storage** holds binary data only, under random opaque keys.
-- **Redis** (Phase 6) is disposable coordination state: cache, rate limits, short leases.
+- **Redis** is disposable coordination state: a listing cache, rate-limit counters and upload
+  hints. Nothing in it is authoritative, and no response is incorrect without it.
 - **No Kafka or other broker.** Durable background work uses a PostgreSQL job table (Phase 9).
 
 ## 2. Backend module map
@@ -39,7 +40,9 @@ com.cloudvault
 ├── identity                     Users, sessions, authentication, quota account, /me
 ├── drive                        Folders, files, listing, search, download URLs
 ├── storage                      StorageProvider over the S3 API; the only code that knows buckets
-├── upload                       Upload sessions, parts, completion, expiry
+├── upload                       Upload sessions, parts, completion, expiry, coordination hints
+├── cache                        Listing and search pages, cache-aside with per-owner generations
+├── ratelimit                    Fixed-window rate limiting (one Lua script on Redis)
 ├── versions                     Immutable file versions
 ├── quota                        Atomic quota accounting
 └── audit                        Append-only activity events and the activity feed
@@ -65,9 +68,11 @@ web (controllers, DTOs, validation)  →  service (transactions, authorisation, 
 1. `RequestIdFilter` — accepts a well-formed `X-Request-Id` or generates one, puts it in the MDC,
    echoes it on the response and logs `method path status duration`.
 2. Spring Security — CORS, then bearer-token authentication (stateless, no HTTP session).
-3. Spring MVC — content negotiation, Jackson 3 (strict: unknown JSON fields are rejected).
-4. Service — ownership/permission check, business logic, audit, transaction commit.
-5. `GlobalExceptionHandler` — converts any failure into a `ProblemDetail` response.
+3. `RateLimitInterceptor` — counts the request against the policy for its scope (§9) and
+   rejects it with `429 rate_limited` once the window is exhausted.
+4. Spring MVC — content negotiation, Jackson 3 (strict: unknown JSON fields are rejected).
+5. Service — ownership/permission check, business logic, audit, transaction commit.
+6. `GlobalExceptionHandler` — converts any failure into a `ProblemDetail` response.
 
 ## 4. Error model
 
@@ -314,7 +319,76 @@ can be reclaimed later while a held reservation cannot.
 `upload.finalizing` (409), `upload.already_completed` (409), `upload.finalization_failed` (409),
 `upload.target_folder_missing` (409), `file.no_content` (409).
 
-## 9. Audit
+## 9. Redis: listing cache, rate limiting and coordination
+
+Redis holds nothing that PostgreSQL cannot rebuild. Every use answers two questions — what if the
+key is gone, and what if Redis is down — and the health endpoint ignores Redis
+(`management.health.redis.enabled: false`) because no correct response depends on it.
+
+| Use | Keys | Key gone | Redis down |
+|---|---|---|---|
+| Listing cache | `cv:cache:gen:{ownerId}`, `cv:cache:listing:{ownerId}:{generation}:{pageHash}` | Read PostgreSQL | Read PostgreSQL |
+| Rate limiting | `cv:rl:{scope}:{identifier}:{windowStart}` | Counter restarts in the next window | Request allowed |
+| Upload hints | `cv:upload:{sessionId}:coord`, `cv:upload:{sessionId}:progress` | No hints; the next activity rebuilds them | Uploads continue without hints |
+
+### Listing cache
+
+- Cache-aside around `GET /api/v1/folders/{id}/children` and `GET /api/v1/search`: look the page
+  up, and on a miss query PostgreSQL and store the page for `cloudvault.cache.listing-ttl`
+  (default 30 s). PostgreSQL is the authority; a miss, a value written by another version of the
+  code, or an unreachable Redis all fall through to the database.
+- The key contains the owner id, the owner's **generation** and a hash of every parameter that
+  changes the result (scope, sort, order, limit, cursor), so pages are never shared between users
+  or between queries.
+- Invalidating is `INCR cv:cache:gen:{ownerId}`: one atomic step makes every page of that owner
+  unreachable, with no key scan and no key left behind. Pages of the old generation are left to
+  expire by TTL.
+- Every folder and file mutation, and every completed upload, calls `evictOwnerAfterCommit`. The
+  bump is deferred until the transaction commits, and the generation is read *before* the query,
+  so a concurrent reader can never store a pre-commit page under the new generation.
+- An owner with no counter is at generation 0 and the first `INCR` yields 1, so even the first
+  invalidation is not a no-op.
+- **Bound on stale data:** the TTL, and only when Redis fails at the moment a mutation commits.
+  While Redis is unreachable nothing is read from the cache, so a change is visible at once.
+
+### Rate limiting
+
+- Fixed windows on Redis. One Lua script does `INCR` and sets `PEXPIRE` when the key is new, so the
+  counter and its expiry cannot interleave with another client and a counter never outlives its
+  window. The window start is part of the key, so a new window is a new key and the old one expires
+  on its own.
+- Scopes and defaults (`cloudvault.rate-limit.*`): `auth` 30/min by remote address, `upload`
+  120/min, `upload-part` (`PUT /api/v1/uploads/{id}/parts/{n}`) 1200/min, and `api` (everything
+  else under `/api/v1/**`) 600/min by user id. The interceptor runs after the security filter
+  chain, so an authenticated caller is counted by user id and an anonymous one by address.
+- Every response carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`. A denied request gets
+  `429`, a `Retry-After` header and the standard problem document with code `rate_limited`.
+- **Failure policy: fail open.** If the counter cannot be consulted the request is allowed and a
+  warning is logged (the first failure, then every hundredth). The limiter protects against abuse;
+  it is not an authorisation boundary, and a Redis outage must not take the API down. There is no
+  in-memory fallback, because it would silently multiply the limit by the number of instances.
+
+### Upload coordination
+
+- `cv:upload:{sessionId}:coord` (hash: `storageUploadId`, `lastPart`, `lastActivityAt`) and
+  `cv:upload:{sessionId}:progress` (bytes streamed through the API) are written in one pipeline on
+  session creation, on every part upload and on every part presign. Their TTL
+  (`cloudvault.upload.coordination-ttl`, default 10 min) is renewed on each activity, and both keys
+  are deleted when the session is completed, aborted, expired or failed.
+- `GET /api/v1/uploads/{id}` adds `lastActivityAt` and `progressBytes` when a hint exists and omits
+  them otherwise. The session row and the object store's part list stay authoritative, so a lost
+  key costs a hint, never an upload.
+- Phase 9 adds the durable job queue on the same principle: the job lives in PostgreSQL and
+  `cv:job:{jobId}:lease` is a short lease with a fencing token.
+
+### Configuration
+
+`spring.data.redis.*` (host, port, password, database, 500 ms command and connect timeouts),
+`cloudvault.cache.enabled|listing-ttl`, `cloudvault.rate-limit.enabled` with one policy per scope,
+and `cloudvault.upload.coordination-enabled|coordination-ttl`. The `test` profile turns all three
+features off so that only the tests which exercise them touch Redis.
+
+## 10. Audit
 
 - `audit_events` is append-only: `id`, `actor_id`, `action`, `resource_type`, `resource_id`,
   `metadata` (JSONB), `created_at`. Writes use `JdbcTemplate` in the same transaction as the action
@@ -324,7 +398,7 @@ can be reclaimed later while a held reservation cannot.
   file uploaded.
 - `GET /api/v1/activity` returns the caller's own events, newest first, keyset-paginated.
 
-## 10. Configuration and profiles
+## 11. Configuration and profiles
 
 Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProperties`
 (validated at startup). Profiles:
@@ -332,12 +406,16 @@ Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProper
 | Profile | Purpose | Notable defaults |
 |---|---|---|
 | `dev` | Local development (default) | Development JWT secret, `Secure=false` cookie, CORS for `http://localhost:5173`, health details shown |
-| `test` | Integration tests | Test-only secret, 1 MiB default quota, quiet logging |
+| `test` | Integration tests | Test-only secret, 1 MiB default quota, cache, rate limiting and upload hints off, Redis database 1, quiet logging |
 | `prod` | Deployment | Database URL/user/password and JWT secret are **required** environment variables; `Secure=true`; no health details; OpenAPI off by default |
 
 Secrets are never committed. `.env.example` documents every variable; `.env` is ignored.
 
-## 11. Database migrations
+Redis is configured through `spring.data.redis.*` and the three feature switches described in
+§9. The `prod` profile requires `CLOUDVAULT_REDIS_HOST`, because the base profile falls back to
+`localhost`.
+
+## 12. Database migrations
 
 - Flyway, `classpath:db/migration`, validated on migrate; Hibernate runs with `ddl-auto: validate`
   so the mapping and the schema cannot drift silently.
@@ -347,7 +425,7 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
 - Constraints that express invariants (uniqueness, non-negative quota, allowed states) live in the
   database, not only in application code.
 
-## 12. Testing strategy
+## 13. Testing strategy
 
 | Kind | Tooling | Runs in |
 |---|---|---|
@@ -365,10 +443,17 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
   S3Mock container (`adobe/s3mock:5.2.3`, overridable with `-Dcloudvault.test.s3-image`) per JVM;
   when Docker is unavailable those tests are skipped with a clear assumption message instead of
   failing, so `mvn verify` still works without Docker.
+- Tests that need Redis extend `AbstractRedisIntegrationTest`, or
+  `AbstractStorageRedisIntegrationTest` when they also need object storage. `TestRedis` starts
+  one `redis:7.2.17-alpine3.22` container per JVM (overridable with
+  `-Dcloudvault.test.redis-image`), used on database 1 and flushed before each test; without
+  Docker those tests are skipped with an assumption message.
+- `RedisOutageIT` points the application at a closed port and asserts the degraded behaviour of
+  all three features, and the readiness probe stays `UP`.
 - Authorisation is tested from the outside: every test uses HTTP requests with real tokens, and
   cross-user access must produce `404`.
 
-## 13. Continuous integration
+## 14. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
@@ -377,11 +462,10 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
 - The outcome is published as a check run (`backend-test-report (<mode>)`) containing test totals,
   failing tests and Maven error lines; Surefire/Failsafe reports are also uploaded as artifacts.
 
-## 14. What comes next
+## 15. What comes next
 
 | Phase | Adds |
 |---|---|
-| 6 | Redis cache-aside, rate limiting, ephemeral upload coordination |
 | 7 | Shares (recipients and hashed link tokens), permission matrix |
 | 8 | New versions of an existing file, restore, recycle bin and retention |
 | 9 | PostgreSQL job queue with leases and retries; cleanup/reconciliation |

@@ -28,8 +28,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # Redis holds only disposable coordination state (Phase 6 onwards), so
-    # persistence is disabled for local development.
+    # Redis holds only disposable state (listing cache, rate-limit counters,
+    # upload hints), so persistence is disabled for local development.
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
