@@ -27,6 +27,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -124,22 +125,20 @@ public abstract class AbstractIntegrationTest {
     return UUID.fromString(JsonPath.read(result.getResponse().getContentAsString(), "$.id"));
   }
 
-  protected MvcResult patchFolder(TestUser user, UUID folderId, Map<String, Object> body)
+  protected ResultActions patchFolder(TestUser user, UUID folderId, Map<String, Object> body)
       throws Exception {
     return mvc.perform(patch("/api/v1/folders/" + folderId)
-            .header(HttpHeaders.AUTHORIZATION, user.bearer())
-            .contentType(JSON)
-            .content(jsonBody(body)))
-        .andReturn();
+        .header(HttpHeaders.AUTHORIZATION, user.bearer())
+        .contentType(JSON)
+        .content(jsonBody(body)));
   }
 
-  protected MvcResult patchFile(TestUser user, UUID fileId, Map<String, Object> body)
+  protected ResultActions patchFile(TestUser user, UUID fileId, Map<String, Object> body)
       throws Exception {
     return mvc.perform(patch("/api/v1/files/" + fileId)
-            .header(HttpHeaders.AUTHORIZATION, user.bearer())
-            .contentType(JSON)
-            .content(jsonBody(body)))
-        .andReturn();
+        .header(HttpHeaders.AUTHORIZATION, user.bearer())
+        .contentType(JSON)
+        .content(jsonBody(body)));
   }
 
   /** Performs an authenticated GET that is expected to succeed and returns the response body. */
