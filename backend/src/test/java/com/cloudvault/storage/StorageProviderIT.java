@@ -203,7 +203,9 @@ class StorageProviderIT extends AbstractStorageIntegrationTest {
     for (int index = 0; index < 100; index++) {
       String key = ObjectKeys.random();
       assertThat(ObjectKeys.isValid(key)).isTrue();
-      assertThat(key).doesNotContain("report").doesNotContain("/").doesNotContain("..");
+      // Exactly one separator, the one after the fixed prefix; nothing user-controlled.
+      assertThat(key).startsWith("objects/").doesNotContain("..");
+      assertThat(key.chars().filter(character -> character == '/').count()).isEqualTo(1);
       keys.add(key);
     }
     assertThat(keys).hasSize(100);
@@ -215,8 +217,20 @@ class StorageProviderIT extends AbstractStorageIntegrationTest {
   void missingObjectsAndUploadsAreReportedAsNotFound() {
     assertThatThrownBy(() -> storage.stat(ObjectKeys.random()))
         .isInstanceOf(ObjectNotFoundException.class);
-    assertThatThrownBy(() -> storage.listParts(ObjectKeys.random(), "no-such-upload"))
+
+    Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(
+        () -> storage.listParts(ObjectKeys.random(), "no-such-upload"));
+    assertThat(thrown)
+        .as("root cause: %s", rootCause(thrown))
         .isInstanceOf(ObjectNotFoundException.class);
+  }
+
+  private static String rootCause(Throwable throwable) {
+    Throwable current = throwable;
+    while (current.getCause() != null) {
+      current = current.getCause();
+    }
+    return String.valueOf(current);
   }
 
   @Test

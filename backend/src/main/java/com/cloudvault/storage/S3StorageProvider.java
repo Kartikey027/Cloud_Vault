@@ -204,6 +204,12 @@ public class S3StorageProvider implements StorageProvider {
       } while (marker != null);
     } catch (NoSuchUploadException exception) {
       throw new ObjectNotFoundException(key);
+    } catch (S3Exception exception) {
+      // Some S3-compatible servers answer an unknown upload id with a bare 404.
+      if (exception.statusCode() == 404) {
+        throw new ObjectNotFoundException(key);
+      }
+      throw unavailable("list the uploaded parts", exception);
     } catch (SdkException exception) {
       throw unavailable("list the uploaded parts", exception);
     }
