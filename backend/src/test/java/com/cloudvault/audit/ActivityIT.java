@@ -38,8 +38,10 @@ class ActivityIT extends AbstractIntegrationTest {
     UUID target = createFolder(ada, "Target", null);
     patchFolder(ada, folder, body("parentId", target)).andExpect(status().isOk());
     UUID file = insertFile(ada.id(), null, "notes.txt");
+    // Stays inside the folder, so deleting the folder below removes one file with it.
+    insertFile(ada.id(), folder, "inner.txt");
     patchFile(ada, file, body("displayName", "renamed.txt")).andExpect(status().isOk());
-    patchFile(ada, file, body("folderId", folder)).andExpect(status().isOk());
+    patchFile(ada, file, body("folderId", target)).andExpect(status().isOk());
     mvc.perform(delete("/api/v1/files/" + file).header(HttpHeaders.AUTHORIZATION, ada.bearer()))
         .andExpect(status().isNoContent());
     mvc.perform(delete("/api/v1/folders/" + folder).header(HttpHeaders.AUTHORIZATION, ada.bearer()))
