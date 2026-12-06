@@ -89,34 +89,39 @@ def maven_error_lines(log: str) -> list[str]:
     return lines
 
 
-STACK_LINE = re.compile(
-    r"^(\s+at [\w.$]+\(|Caused by:|\s*\.\.\. \d+ more"
-    r"|\s*(org|java|jakarta|javax|tools|com|net)\.[\w.$]+(Exception|Error|Throwable)"
-    r"|\s*\+ |\s*Suppressed: |^\s*\[CIRCULAR REFERENCE\] )"
-)
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 REQUEST_ID = re.compile(r"\[cloudvault,[^\]]*\]")
+# A line that starts a new log record or a new Maven/surefire event.
+NEW_EVENT = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[T ]|\[(INFO|WARNING|ERROR|DEBUG)\]|Tests run:|Running |\s*$)"
+)
+# A line that continues an exception: an indented frame, "Caused by:", or a qualified class name
+# followed by a colon. The exact layout differs between logback, Maven and the test frameworks, so
+# the rule is deliberately structural rather than tied to one stack-trace format.
+CONTINUATION = re.compile(
+    r"^(?:\s+\S|[A-Za-z_$][\w$]*(?:\.[\w$]+)+.*?:|Caused by:|Suppressed:|\+ "
+    r"|\[CIRCULAR REFERENCE\])"
+)
 
 
-def server_error_blocks(log: str, max_blocks: int = 6, max_lines: int = 40) -> list[str]:
-    """Application ERROR lines with their stack traces, de-duplicated by exception."""
-    lines = log.splitlines()
+def server_error_blocks(log: str, max_blocks: int = 8, max_lines: int = 60) -> list[str]:
+    """Application ERROR lines with their exceptions, de-duplicated by the first line."""
+    lines = [ANSI.sub("", line).rstrip() for line in log.splitlines()]
     blocks: list[str] = []
     seen: set[str] = set()
     index = 0
     while index < len(lines) and len(blocks) < max_blocks:
-        line = lines[index].rstrip().replace("\r", "").replace("\u001b[0m", "")
+        line = lines[index]
         # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
         # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
-        if not re.search(r"(?:^|\s)(ERROR|FATAL)\s", line):
+        if not re.search(r"(?:^|\s)(ERROR|FATAL)\s", line) or NEW_EVENT.match(line) is None:
             index += 1
             continue
         block = [line]
         index += 1
         while index < len(lines) and len(block) < max_lines:
-            following = (
-                lines[index].rstrip().replace("\r", "").replace("\u001b[0m", "")
-            )
-            if not STACK_LINE.match(following):
+            following = lines[index]
+            if NEW_EVENT.match(following) or not CONTINUATION.match(following):
                 break
             block.append(following)
             index += 1
@@ -124,8 +129,7 @@ def server_error_blocks(log: str, max_blocks: int = 6, max_lines: int = 40) -> l
         if key in seen:
             continue
         seen.add(key)
-        # The same failure repeats on every request; one full trace per kind is enough.
-        blocks.append("\n".join([block[0], *block[1:]]))
+        blocks.append("\n".join(block))
     return blocks
 
 

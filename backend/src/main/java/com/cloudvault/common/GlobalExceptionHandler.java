@@ -123,10 +123,14 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(Exception.class)
   public ProblemDetail handleUnexpected(Exception exception, HttpServletRequest request) {
+    // The exception type and message go into the first line as well as the stack trace, so the
+    // root cause survives log pipelines that keep only the first line of a record.
     log.error(
-        "Unhandled exception on {} {}",
+        "Unhandled exception on {} {}: {}: {}",
         request.getMethod(),
         RequestPaths.redact(request.getRequestURI()),
+        exception.getClass().getName(),
+        exception.getMessage(),
         exception);
     return ProblemDetails.create(
         HttpStatus.INTERNAL_SERVER_ERROR,
