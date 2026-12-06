@@ -104,7 +104,7 @@ CONTINUATION = re.compile(
 )
 
 
-def server_error_blocks(log: str, max_blocks: int = 8, max_lines: int = 60) -> list[str]:
+def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> list[str]:
     """Application ERROR lines with their exceptions, de-duplicated by the first line."""
     lines = [ANSI.sub("", line).rstrip() for line in log.splitlines()]
     blocks: list[str] = []

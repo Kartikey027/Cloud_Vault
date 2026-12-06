@@ -35,9 +35,10 @@ public class ShareQueryRepository {
       Instant expiresAt,
       String ownerDisplayName) {}
 
-  private static final String ACTIVE = """
-      s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)
-      """;
+  // A plain constant, not a text block: text blocks strip trailing whitespace, so a fragment
+  // could not be glued onto the end of another block without losing the separating space.
+  private static final String ACTIVE =
+      "s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?)";
 
   // The folder that contains a file, then every folder above it. A share on any of those folders
   // covers the file. The chain is structural: a live file never sits under a deleted folder,
@@ -69,7 +70,7 @@ public class ShareQueryRepository {
       SELECT s.permission
           FROM shares s
           WHERE s.recipient_email = ?
-            AND """ + ACTIVE + """
+            AND %s
             AND %s
           ORDER BY CASE s.permission WHEN 'DOWNLOAD' THEN 0 ELSE 1 END
           LIMIT 1
@@ -86,10 +87,10 @@ public class ShareQueryRepository {
           LEFT JOIN folders fo
               ON s.resource_type = 'FOLDER' AND fo.id = s.resource_id AND fo.deleted_at IS NULL
           WHERE s.recipient_email = ?
-            AND """ + ACTIVE + """
+            AND %s
             AND ((s.resource_type = 'FILE' AND fi.id IS NOT NULL)
                  OR (s.resource_type = 'FOLDER' AND fo.id IS NOT NULL))
-      """;
+      """.formatted(ACTIVE);
 
   private final JdbcTemplate jdbc;
 
@@ -102,7 +103,7 @@ public class ShareQueryRepository {
    * above it. The file must still exist and not be soft-deleted.
    */
   public Optional<SharePermission> permissionOnFile(String recipientEmail, UUID fileId, Instant now) {
-    String sql = FILE_CHAIN + BEST_PERMISSION.formatted("""
+    String sql = FILE_CHAIN + BEST_PERMISSION.formatted(ACTIVE, """
         ((s.resource_type = 'FILE' AND s.resource_id = ?::uuid)
          OR (s.resource_type = 'FOLDER' AND s.resource_id IN (SELECT id FROM chain)))""");
     return permission(sql, fileId, recipientEmail, now, fileId);
@@ -111,7 +112,7 @@ public class ShareQueryRepository {
   /** The strongest permission a user holds on a folder: a share on it or on any folder above it. */
   public Optional<SharePermission> permissionOnFolder(
       String recipientEmail, UUID folderId, Instant now) {
-    String sql = FOLDER_CHAIN + BEST_PERMISSION.formatted("""
+    String sql = FOLDER_CHAIN + BEST_PERMISSION.formatted(ACTIVE, """
         (s.resource_type = 'FOLDER' AND s.resource_id IN (SELECT id FROM chain))""");
     return permission(sql, folderId, recipientEmail, now);
   }
