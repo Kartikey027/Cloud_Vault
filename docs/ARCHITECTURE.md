@@ -134,6 +134,8 @@ Decision: [ADR-002](DECISIONS.md#adr-002--folder-semantics-and-root-addressing).
 - Files keep `display_name` / `normalized_name` but **allow duplicate names**, matching the
   behaviour of mainstream drives.
 - `files.current_version_id` is a plain UUID until the `file_versions` table arrives (Phase 5).
+- File rows are created by the upload pipeline (Phase 5). Until then `PATCH` / `DELETE` and the
+  listings operate on rows that pipeline inserted; Phase 3 tests seed them with SQL.
 
 ### Invariants
 
@@ -158,8 +160,12 @@ stream — folders first, then files — with keyset pagination:
 - A cursor encodes `version | scope | sort | order | rank | id | key`, Base64URL-encoded. It is
   opaque, not a secret: authorisation is applied on every page. A cursor from another listing or
   with different sort parameters is rejected with `invalid_cursor`.
-- `limit` defaults to 50 and is capped at 200. The service fetches `limit + 1` rows to decide
-  whether `nextCursor` is needed; there is no `OFFSET`.
+- `limit` defaults to 50 and is capped at 200 (a larger value is reduced, not rejected). The
+  service fetches `limit + 1` rows to decide whether `nextCursor` is needed; there is no `OFFSET`.
+
+Every entry is `{"type": "FOLDER", "folder": {…}}` or `{"type": "FILE", "file": {…}}`, so the
+client branches on `type` and reads exactly one of the two objects. The response also echoes the
+listed folder as `folder` (`id: null`, `name: "My Drive"` for the root).
 
 ### Search
 

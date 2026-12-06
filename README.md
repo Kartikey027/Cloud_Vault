@@ -131,6 +131,9 @@ The same matrix runs in CI on every push.
 All errors are returned as `application/problem+json` with a stable `code`, a `requestId` and, for
 validation failures, a list of field errors. Every response carries an `X-Request-Id` header.
 
+There is no endpoint that creates a file yet: file rows are created by the upload pipeline in
+Phase 5. Listing, search, rename, move and delete already work on file metadata.
+
 ## Configuration
 
 | Variable | Default | Purpose |
