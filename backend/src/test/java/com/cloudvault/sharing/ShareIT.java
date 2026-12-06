@@ -316,6 +316,8 @@ class ShareIT extends AbstractIntegrationTest {
     TestUser bob = registerAndLogin("bob@example.com");
     TestUser recipient = registerAndLogin("recipient@example.com");
     UUID aliceFolder = createFolder(alice, "Alice folder", null);
+    // A second root item, so Alice's own listing has a second page and can hand out a cursor.
+    createFolder(alice, "Alice second folder", null);
     UUID bobFile = insertFile(bob.id(), null, "bob-file.txt");
     UUID hidden = insertFile(bob.id(), null, "hidden.txt");
     shareWithUser(alice, "FOLDER", aliceFolder, "recipient@example.com", "VIEW");

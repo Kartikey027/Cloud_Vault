@@ -27,6 +27,14 @@ MAX_SUMMARY = 60_000
 MAX_DETAIL = 4_000
 
 
+def head_tail(text: str, head: int = 2_600, tail: int = 1_400) -> str:
+    """Shortens a long message while keeping both ends; "Caused by" is usually near the end."""
+    text = text.strip()
+    if len(text) <= head + tail:
+        return text
+    return f"{text[:head]}\n... {len(text) - head - tail} characters omitted ...\n{text[-tail:]}"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True, help="Path to the captured Maven log")
@@ -71,8 +79,8 @@ def collect_tests(reports_dir: str) -> tuple[dict[str, int], list[dict[str, str]
                     {
                         "test": f'{case.get("classname", "?")}.{case.get("name", "?")}',
                         "kind": kind,
-                        "message": (node.get("message") or "").strip()[:MAX_DETAIL],
-                        "details": (node.text or "").strip()[:MAX_DETAIL],
+                        "message": head_tail(node.get("message") or "")[:MAX_DETAIL],
+                        "details": head_tail(node.text or "")[:MAX_DETAIL],
                     }
                 )
     return totals, failures
@@ -104,13 +112,20 @@ CONTINUATION = re.compile(
 )
 
 
+def block_rank(block: str) -> int:
+    """0 for startup failures and exceptions with a cause, 1 for request errors, 2 for the rest."""
+    if "Application run failed" in block or "Caused by:" in block:
+        return 0
+    return 1 if re.search(r"\[cloudvault,[0-9a-f-]{8,}\]", block) else 2
+
+
 def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> list[str]:
     """Application ERROR lines with their exceptions, de-duplicated by the first line."""
     lines = [ANSI.sub("", line).rstrip() for line in log.splitlines()]
     blocks: list[str] = []
     seen: set[str] = set()
     index = 0
-    while index < len(lines) and len(blocks) < max_blocks:
+    while index < len(lines) and len(blocks) < 5 * max_blocks:
         line = lines[index]
         # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
         # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
@@ -130,7 +145,8 @@ def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> 
             continue
         seen.add(key)
         blocks.append("\n".join(block))
-    return blocks
+    blocks.sort(key=block_rank)
+    return blocks[:max_blocks]
 
 
 def truncate(text: str, limit: int) -> str:
