@@ -13,7 +13,6 @@ import com.cloudvault.config.JwtConfig;
 import com.cloudvault.support.AbstractIntegrationTest;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -189,12 +188,13 @@ class SecurityIT extends AbstractIntegrationTest {
   }
 
   @Test
-  void everyPrivateEndpointIsDeclaredInTheOpenApiDocument() throws Exception {
+  @SuppressWarnings("unchecked")
+  void everyApiEndpointIsDeclaredInTheOpenApiDocument() throws Exception {
     String document = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
         .andReturn().getResponse().getContentAsString();
-    List<String> paths = List.copyOf(JsonPath.read(document, "$.paths.keySet()"));
+    Map<String, Object> paths = JsonPath.read(document, "$.paths");
 
-    assertThat(paths).allSatisfy(path -> assertThat(path).startsWith("/api/v1/"));
+    assertThat(paths.keySet()).allSatisfy(path -> assertThat((String) path).startsWith("/api/v1/"));
   }
 
   private static String encode(JwtEncoder encoder, JwtClaimsSet claims) {

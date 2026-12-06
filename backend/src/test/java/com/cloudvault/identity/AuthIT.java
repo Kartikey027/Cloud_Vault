@@ -227,7 +227,9 @@ class AuthIT extends AbstractIntegrationTest {
   @Test
   void expiredRefreshTokenIsRejected() throws Exception {
     TestUser user = registerAndLogin(EMAIL);
-    jdbc.update("UPDATE auth_sessions SET expires_at = now() - interval '1 day'");
+    // created_at moves too: the table requires expires_at > created_at.
+    jdbc.update("UPDATE auth_sessions SET created_at = now() - interval '15 days', "
+        + "expires_at = now() - interval '1 day'");
 
     mvc.perform(post("/api/v1/auth/refresh").cookie(user.refreshCookie()))
         .andExpect(status().isUnauthorized())
