@@ -1,5 +1,6 @@
 package com.cloudvault.common;
 
+import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.boot.webmvc.error.ErrorController;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
  * Replaces Spring Boot's default error page so that failures raised outside the dispatcher (for
  * example in a servlet filter) are still returned as problem documents.
  */
+@Hidden
 @RestController
 public class FallbackErrorController implements ErrorController {
 
