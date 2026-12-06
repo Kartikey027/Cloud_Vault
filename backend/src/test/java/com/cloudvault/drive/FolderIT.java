@@ -161,7 +161,7 @@ class FolderIT extends AbstractIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.parentId").isEmpty());
     assertThat(itemLabels(getJson(ada, "/api/v1/folders/root/children")))
-        .containsExactly("FOLDER:Source", "FOLDER:Target", "FOLDER:Report");
+        .containsExactly("FOLDER:Report", "FOLDER:Source", "FOLDER:Target");
   }
 
   @Test

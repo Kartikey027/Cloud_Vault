@@ -59,13 +59,16 @@ public class DriveQueryRepository {
       state, current_version_id, created_at, updated_at
       """;
 
+  // The subtree is structural and deliberately does not filter on deleted_at: the folder
+  // statement below marks these rows deleted, and the file statement that follows must still
+  // see the same subtree. Only the rows actually updated are restricted to live ones.
   private static final String SUBTREE = """
       WITH RECURSIVE subtree AS (
-          SELECT id FROM folders WHERE id = ?::uuid AND owner_id = ?::uuid AND deleted_at IS NULL
+          SELECT id FROM folders WHERE id = ?::uuid AND owner_id = ?::uuid
           UNION
           SELECT f.id FROM folders f
               JOIN subtree s ON f.parent_id = s.id
-              WHERE f.owner_id = ?::uuid AND f.deleted_at IS NULL
+              WHERE f.owner_id = ?::uuid
       )
       """;
 

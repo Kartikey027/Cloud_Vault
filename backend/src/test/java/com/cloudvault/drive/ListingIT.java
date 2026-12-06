@@ -8,8 +8,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.cloudvault.support.AbstractIntegrationTest;
 import com.jayway.jsonpath.JsonPath;
+import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -67,8 +69,14 @@ class ListingIT extends AbstractIntegrationTest {
     return labels;
   }
 
+  /** Descending order keeps folders before files; only the order inside each group flips. */
   private static List<String> reversed(List<String> values) {
-    return values.reversed();
+    List<String> result = new ArrayList<>(values);
+    Collections.reverse(result);
+    int files = (int) result.stream().filter(label -> label.startsWith("FILE:")).count();
+    // Reversing put the files first; rotating left by their count swaps the two groups back.
+    Collections.rotate(result, -files);
+    return List.copyOf(result);
   }
 
   @Test
@@ -274,7 +282,9 @@ class ListingIT extends AbstractIntegrationTest {
     mvc.perform(get("/api/v1/search").header(HttpHeaders.AUTHORIZATION, ada.bearer()))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("missing_parameter"));
-    mvc.perform(get("/api/v1/search?q=%20%20").header(HttpHeaders.AUTHORIZATION, ada.bearer()))
+    // A URI is passed as-is so the encoded blanks reach the server the way a client sends them.
+    mvc.perform(get(URI.create("/api/v1/search?q=%20%20"))
+            .header(HttpHeaders.AUTHORIZATION, ada.bearer()))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.code").value("validation_error"));
     mvc.perform(get("/api/v1/search?q=" + "x".repeat(201))
