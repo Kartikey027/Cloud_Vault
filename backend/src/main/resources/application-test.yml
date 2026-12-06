@@ -24,3 +24,9 @@ cloudvault:
         - http://localhost:5173
   quota:
     default-bytes: 1048576
+  storage:
+    # Credentials understood by the S3 emulator (adobe/s3mock) used in tests.
+    access-key: foo
+    secret-key: bar
+    bucket: cloudvault-test
+    required-at-startup: false

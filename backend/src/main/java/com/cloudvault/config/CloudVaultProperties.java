@@ -18,7 +18,8 @@ import org.springframework.validation.annotation.Validated;
 public record CloudVaultProperties(
     @NotNull @Valid Security security,
     @NotNull @Valid Quota quota,
-    @NotNull @Valid Drive drive) {
+    @NotNull @Valid Drive drive,
+    @NotNull @Valid Storage storage) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -46,4 +47,21 @@ public record CloudVaultProperties(
       @Positive int maxPageSize,
       @Positive int maxNameLength,
       @Positive int maxSearchLength) {}
+
+  /**
+   * Object storage (Phase 4). {@code endpoint} is empty for AWS S3, where the SDK derives the
+   * endpoints from the region. {@code publicEndpoint} is the address browsers use for presigned
+   * URLs; it defaults to {@code endpoint}.
+   */
+  public record Storage(
+      String endpoint,
+      String publicEndpoint,
+      @NotBlank String region,
+      @NotBlank String bucket,
+      @NotBlank String accessKey,
+      @NotBlank String secretKey,
+      boolean pathStyle,
+      boolean autoCreateBucket,
+      boolean requiredAtStartup,
+      @NotNull Duration presignTtl) {}
 }

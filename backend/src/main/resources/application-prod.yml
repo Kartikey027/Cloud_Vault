@@ -26,3 +26,11 @@ cloudvault:
       secure: true
     cors:
       allowed-origins: ${CLOUDVAULT_CORS_ALLOWED_ORIGINS:}
+  storage:
+    # Empty endpoint = AWS S3. Set it to the address of any other S3-compatible service.
+    endpoint: ${CLOUDVAULT_STORAGE_ENDPOINT:}
+    public-endpoint: ${CLOUDVAULT_STORAGE_PUBLIC_ENDPOINT:}
+    access-key: ${CLOUDVAULT_STORAGE_ACCESS_KEY}
+    secret-key: ${CLOUDVAULT_STORAGE_SECRET_KEY}
+    path-style: ${CLOUDVAULT_STORAGE_PATH_STYLE:false}
+    required-at-startup: true

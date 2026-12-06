@@ -11,6 +11,7 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-003 | API conventions: errors, pagination, strict JSON | Accepted | 2026-12-06 |
 | ADR-004 | Integration tests run against real PostgreSQL | Accepted | 2026-12-06 |
 | ADR-005 | Audit events from Phase 2/3 onwards | Accepted | 2026-12-06 |
+| ADR-006 | Object storage: S3 API adapter, S3Mock as the local store | Accepted | 2026-12-06 |
 
 ### Decisions still open (record when the phase starts)
 
@@ -222,3 +223,65 @@ unaudited.
 - Audit rows are written on the request path. Volume is low for metadata operations; Phase 13
   should revisit retention and archival.
 - `actor_id` is nullable with `ON DELETE SET NULL` so that history survives account deletion.
+
+---
+
+## ADR-006 — Object storage: S3 API adapter, S3Mock as the local store
+
+**Status:** Accepted · **Date:** 2026-12-06 · **Phase:** 4
+
+### Context
+
+Phase 4 asks for a `StorageProvider` with MinIO running locally and S3-compatible deployment. Two
+facts changed after the blueprint was written:
+
+- MinIO withdrew `minio/minio` and `minio/mc` from Docker Hub on 2026-09-11 (the repositories now
+  return 404), the quay.io copies require authentication, and the upstream repository is archived.
+  CI and new developer machines can no longer pull a MinIO image.
+- The blueprint's requirement is an object store behind an interface. Only the S3 protocol matters
+  to the application; the product of the store is opaque.
+
+### Decision
+
+- `StorageProvider` is the only storage abstraction. Its implementation `S3StorageProvider` uses the
+  **AWS SDK for Java v2** (`software.amazon.awssdk:s3`, pinned through the SDK BOM) and speaks plain
+  S3, so AWS S3, a self-hosted MinIO build, or any other S3-compatible service is a configuration
+  change (`cloudvault.storage.endpoint`, region, bucket, path-style).
+- **Local development and integration tests use Adobe S3Mock** (`adobe/s3mock:5.2.3`), an S3
+  emulator that implements the full multipart API and accepts presigned URLs. It replaces MinIO in
+  `infra/docker-compose.yml` and in the test suite. This is a deviation from the blueprint's
+  "MinIO locally" and is recorded here so it can be revisited.
+- Object keys are random (`objects/<uuid>`); a file name never appears in a key.
+- Presigned URLs are issued only by application code that has already authorised the caller, are
+  scoped to one object and one action, and carry the configured short TTL.
+- Credentials exist only in the `S3Client`/`S3Presigner` beans. A presigned URL contains the access
+  key id (inherent to SigV4) but never the secret key.
+- Bucket creation/verification runs at start-up. In `prod` a failure aborts start-up
+  (`required-at-startup: true`); in `dev`/`test` it is logged so the rest of the application can run.
+- Storage tests need Docker. Without it they are skipped with a clear assumption message instead of
+  failing, so `mvn verify` still works on machines without Docker.
+
+### Alternatives considered
+
+- **Keep MinIO.** Impossible to pull anonymously; pinning an unavailable image would break CI and
+  every new developer setup.
+- **MinIO Java SDK instead of the AWS SDK.** Same protocol, but the AWS SDK's presigner and
+  multipart model are the reference implementation the emulator is tested against, and the API has
+  been stable across versions.
+- **A filesystem-backed provider for tests.** Fast and Docker-free, but it would not exercise
+  presigned URLs, multipart uploads or the real S3 error model, so the exit gate would be untested.
+- **SeaweedFS or LocalStack as the local store.** Real S3-compatible servers, but larger and with
+  more moving parts; S3Mock is purpose-built for exactly these tests and is also usable as the
+  local development store.
+
+### Consequences
+
+- S3Mock does not validate presigned-URL signatures or expiry and does not implement bucket CORS.
+  Tests assert the URL's scope and `X-Amz-Expires` instead of relying on the server to reject a
+  stale URL. Browser-direct uploads in local development must be verified in Phase 11; the
+  API-proxied part upload is the fallback.
+- S3Mock keeps data in memory unless `COM_ADOBE_TESTING_S3MOCK_STORE_ROOT` is set, which the
+  Compose file does.
+- The storage tests add a container start to the integration suite and do not run on machines
+  without Docker.
+- Switching the local store again is a Compose/image change, not a code change.

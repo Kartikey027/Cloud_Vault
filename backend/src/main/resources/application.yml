@@ -83,3 +83,17 @@ cloudvault:
     max-page-size: 200
     max-name-length: 255
     max-search-length: 200
+  storage:
+    # Empty endpoint means AWS S3 (endpoints are derived from the region).
+    endpoint: ${CLOUDVAULT_STORAGE_ENDPOINT:http://localhost:9090}
+    # Address browsers use for presigned URLs; defaults to `endpoint`.
+    public-endpoint: ${CLOUDVAULT_STORAGE_PUBLIC_ENDPOINT:}
+    region: ${CLOUDVAULT_STORAGE_REGION:us-east-1}
+    bucket: ${CLOUDVAULT_STORAGE_BUCKET:cloudvault}
+    access-key: ${CLOUDVAULT_STORAGE_ACCESS_KEY:minioadmin}
+    secret-key: ${CLOUDVAULT_STORAGE_SECRET_KEY:minioadmin}
+    path-style: ${CLOUDVAULT_STORAGE_PATH_STYLE:true}
+    auto-create-bucket: ${CLOUDVAULT_STORAGE_AUTO_CREATE_BUCKET:true}
+    # Production must fail fast when the bucket cannot be created or reached.
+    required-at-startup: ${CLOUDVAULT_STORAGE_REQUIRED_AT_STARTUP:false}
+    presign-ttl: ${CLOUDVAULT_STORAGE_PRESIGN_TTL:5m}
