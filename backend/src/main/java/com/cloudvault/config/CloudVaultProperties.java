@@ -19,7 +19,8 @@ public record CloudVaultProperties(
     @NotNull @Valid Security security,
     @NotNull @Valid Quota quota,
     @NotNull @Valid Drive drive,
-    @NotNull @Valid Storage storage) {
+    @NotNull @Valid Storage storage,
+    @NotNull @Valid Upload upload) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -64,4 +65,20 @@ public record CloudVaultProperties(
       boolean autoCreateBucket,
       boolean requiredAtStartup,
       @NotNull Duration presignTtl) {}
+
+  /**
+   * Upload limits (Phase 5). {@code minChunkSize} is the 5 MiB minimum that S3 enforces for every
+   * part but the last.
+   */
+  public record Upload(
+      @Positive long defaultChunkSize,
+      @Positive long minChunkSize,
+      @Positive long maxChunkSize,
+      @Positive int maxParts,
+      @Positive long maxFileSize,
+      @NotNull Duration sessionTtl,
+      @Positive int maxActivePerUser,
+      @NotNull Duration partPresignTtl,
+      @NotNull Duration sweepInterval,
+      @NotBlank String defaultContentType) {}
 }

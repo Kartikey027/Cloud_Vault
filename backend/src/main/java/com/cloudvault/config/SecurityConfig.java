@@ -76,7 +76,8 @@ public class SecurityConfig {
     // An empty list means same-origin only; it must never be turned into a wildcard.
     configuration.setAllowedOrigins(allowedOrigins == null ? List.of() : allowedOrigins);
     configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-    configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "X-Request-Id"));
+    configuration.setAllowedHeaders(List.of(
+        "Authorization", "Content-Type", "Accept", "X-Request-Id", "X-Content-SHA256"));
     configuration.setExposedHeaders(List.of("X-Request-Id", "Location"));
     configuration.setAllowCredentials(true);
     configuration.setMaxAge(3600L);

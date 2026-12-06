@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cloudvault.support.AbstractIntegrationTest;
+import com.cloudvault.storage.ObjectKeys;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -21,7 +22,7 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThat(rows).isNotEmpty();
     assertThat(rows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
     assertThat(rows).extracting(row -> String.valueOf(row.get("version")))
-        .containsExactly("1", "2", "3");
+        .containsExactly("1", "2", "3", "4");
   }
 
   @Test
@@ -39,7 +40,43 @@ class MigrationIT extends AbstractIntegrationTest {
         String.class);
 
     assertThat(tables).contains(
-        "users", "quota_accounts", "auth_sessions", "audit_events", "folders", "files");
+        "users", "quota_accounts", "auth_sessions", "audit_events", "folders", "files",
+        "file_versions", "upload_sessions", "upload_parts");
+  }
+
+  @Test
+  void quotaCannotExceedItsLimit() {
+    UUID userId = insertUser("quota@example.com");
+    jdbc.update("INSERT INTO quota_accounts (user_id, quota_bytes) VALUES (?, ?)", userId, 1000L);
+
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE quota_accounts SET used_bytes = 600, reserved_bytes = 500 WHERE user_id = ?", userId))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE quota_accounts SET reserved_bytes = -1 WHERE user_id = ?", userId))
+        .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void versionNumbersAreUniquePerFile() {
+    UUID ownerId = insertUser("versions@example.com");
+    UUID fileId = insertFileRow(ownerId, "report.txt");
+    insertVersionRow(fileId, 1, ObjectKeys.random());
+
+    assertThatThrownBy(() -> insertVersionRow(fileId, 1, ObjectKeys.random()))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    insertVersionRow(fileId, 2, ObjectKeys.random());
+  }
+
+  @Test
+  void partsAreUniquePerSessionAndPartNumber() {
+    UUID ownerId = insertUser("parts@example.com");
+    UUID sessionId = insertSessionRow(ownerId);
+    insertPartRow(sessionId, 1);
+
+    assertThatThrownBy(() -> insertPartRow(sessionId, 1))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    insertPartRow(sessionId, 2);
   }
 
   @Test
@@ -72,6 +109,38 @@ class MigrationIT extends AbstractIntegrationTest {
         "INSERT INTO users (id, email, password_hash, status) VALUES (?, ?, ?, 'ACTIVE')",
         id, email, "$2a$12$not-a-real-hash-used-only-for-schema-tests");
     return id;
+  }
+
+  private UUID insertFileRow(UUID ownerId, String name) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO files (id, owner_id, display_name, normalized_name, state) "
+            + "VALUES (?, ?, ?, ?, 'ACTIVE')",
+        id, ownerId, name, name.toLowerCase(java.util.Locale.ROOT));
+    return id;
+  }
+
+  private void insertVersionRow(UUID fileId, int versionNumber, String objectKey) {
+    jdbc.update(
+        "INSERT INTO file_versions (id, file_id, version_number, object_key, size_bytes) "
+            + "VALUES (?, ?, ?, ?, ?)",
+        UUID.randomUUID(), fileId, versionNumber, objectKey, 1L);
+  }
+
+  private UUID insertSessionRow(UUID userId) {
+    UUID id = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO upload_sessions (id, user_id, intended_name, normalized_name, total_size, "
+            + "chunk_size, part_count, content_type, object_key, reservation_bytes, expires_at) "
+            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now() + interval '1 hour')",
+        id, userId, "notes.txt", "notes.txt", 10L, 5, 2, "text/plain", ObjectKeys.random(), 10L);
+    return id;
+  }
+
+  private void insertPartRow(UUID sessionId, int partNumber) {
+    jdbc.update(
+        "INSERT INTO upload_parts (upload_session_id, part_number, size_bytes) VALUES (?, ?, ?)",
+        sessionId, partNumber, 5L);
   }
 
   private void insertFolderRow(UUID id, UUID ownerId, UUID parentId, String name, String normalizedName) {

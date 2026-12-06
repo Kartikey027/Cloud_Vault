@@ -113,6 +113,12 @@ public class File {
     return deletedAt;
   }
 
+  /** Points the file at its current version. Only the upload pipeline calls this. */
+  public void attachVersion(UUID versionId, Instant now) {
+    this.currentVersionId = versionId;
+    this.updatedAt = now;
+  }
+
   public void rename(String displayName, String normalizedName, Instant now) {
     this.displayName = displayName;
     this.normalizedName = normalizedName;

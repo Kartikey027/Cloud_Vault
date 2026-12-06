@@ -30,3 +30,13 @@ cloudvault:
     secret-key: bar
     bucket: cloudvault-test
     required-at-startup: false
+  upload:
+    # The 5 MiB S3 minimum for non-final parts is kept; everything else is small so tests stay fast.
+    default-chunk-size: 5242880
+    min-chunk-size: 5242880
+    max-chunk-size: 8388608
+    max-file-size: 67108864
+    max-active-per-user: 2
+    session-ttl: 1h
+    # The sweeper is invoked directly by the tests that need it.
+    sweep-interval: 1h

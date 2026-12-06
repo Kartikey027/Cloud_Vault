@@ -97,3 +97,14 @@ cloudvault:
     # Production must fail fast when the bucket cannot be created or reached.
     required-at-startup: ${CLOUDVAULT_STORAGE_REQUIRED_AT_STARTUP:false}
     presign-ttl: ${CLOUDVAULT_STORAGE_PRESIGN_TTL:5m}
+  upload:
+    default-chunk-size: ${CLOUDVAULT_UPLOAD_DEFAULT_CHUNK_SIZE:8388608}
+    min-chunk-size: ${CLOUDVAULT_UPLOAD_MIN_CHUNK_SIZE:5242880}
+    max-chunk-size: ${CLOUDVAULT_UPLOAD_MAX_CHUNK_SIZE:67108864}
+    max-parts: 10000
+    max-file-size: ${CLOUDVAULT_UPLOAD_MAX_FILE_SIZE:5368709120}
+    session-ttl: ${CLOUDVAULT_UPLOAD_SESSION_TTL:24h}
+    max-active-per-user: ${CLOUDVAULT_UPLOAD_MAX_ACTIVE:10}
+    part-presign-ttl: ${CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL:15m}
+    sweep-interval: ${CLOUDVAULT_UPLOAD_SWEEP_INTERVAL:5m}
+    default-content-type: application/octet-stream
