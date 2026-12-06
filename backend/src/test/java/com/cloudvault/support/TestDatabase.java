@@ -93,8 +93,9 @@ public final class TestDatabase {
   private static void startEmbedded() {
     try {
       EmbeddedPostgres postgres = EmbeddedPostgres.builder().start();
-      url = postgres.getJdbcUrl();
-      // Defaults documented by the embedded-postgres project.
+      // Credentials and database name are the defaults documented by the
+      // embedded-postgres project ("postgres"/"postgres", database "postgres").
+      url = "jdbc:postgresql://localhost:" + postgres.getPort() + "/postgres";
       username = "postgres";
       password = "postgres";
     } catch (IOException exception) {
