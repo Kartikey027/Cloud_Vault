@@ -3,6 +3,7 @@ package com.cloudvault.upload.service;
 import com.cloudvault.audit.AuditAction;
 import com.cloudvault.audit.AuditResourceType;
 import com.cloudvault.audit.AuditService;
+import com.cloudvault.cache.MetadataCache;
 import com.cloudvault.common.ApiException;
 import com.cloudvault.common.Names;
 import com.cloudvault.config.CloudVaultProperties;
@@ -51,6 +52,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -90,6 +92,8 @@ public class UploadService {
   private final QuotaService quota;
   private final StorageProvider storage;
   private final AuditService audit;
+  private final MetadataCache cache;
+  private final UploadCoordination coordination;
   private final CloudVaultProperties properties;
   private final Clock clock;
   private final TransactionTemplate tx;
@@ -105,6 +109,8 @@ public class UploadService {
       QuotaService quota,
       StorageProvider storage,
       AuditService audit,
+      MetadataCache cache,
+      UploadCoordination coordination,
       CloudVaultProperties properties,
       Clock clock,
       TransactionTemplate tx) {
@@ -118,6 +124,8 @@ public class UploadService {
     this.quota = quota;
     this.storage = storage;
     this.audit = audit;
+    this.cache = cache;
+    this.coordination = coordination;
     this.properties = properties;
     this.clock = clock;
     this.tx = tx;
@@ -196,6 +204,7 @@ public class UploadService {
       locked.attachStorageUpload(storageUploadId, now());
       return locked;
     });
+    coordination.recordActivity(sessionId, storageUploadId, 0, 0L);
     return UploadSessionDto.of(attached, List.of());
   }
 
@@ -204,7 +213,12 @@ public class UploadService {
   /** Session state and the parts the store holds, so a client can resume where it stopped. */
   public UploadSessionDto get(UUID userId, UUID sessionId) {
     UploadSession session = load(userId, sessionId);
-    return UploadSessionDto.of(session, describeParts(session));
+    Optional<UploadCoordination.Activity> activity = coordination.activity(sessionId);
+    return UploadSessionDto.of(
+        session,
+        describeParts(session),
+        activity.map(UploadCoordination.Activity::lastActivityAt).orElse(null),
+        activity.map(UploadCoordination.Activity::streamedBytes).orElse(0L));
   }
 
   // ---- Parts ----------------------------------------------------------------------------------
@@ -248,6 +262,8 @@ public class UploadService {
       if (!recorded) {
         log.info("Part {} arrived after session {} stopped being active", partNumber, sessionId);
       }
+      coordination.recordActivity(
+          sessionId, session.getStorageUploadId(), partNumber, parts.sumSizes(sessionId));
       return new UploadPartDto(partNumber, expected, checksum, stored.eTag());
     } finally {
       deleteQuietly(temporary);
@@ -261,6 +277,8 @@ public class UploadService {
     Duration ttl = properties.upload().partPresignTtl();
     URI url = storage.presignUploadPart(
         session.getObjectKey(), session.getStorageUploadId(), partNumber, ttl);
+    coordination.recordActivity(
+        sessionId, session.getStorageUploadId(), partNumber, parts.sumSizes(sessionId));
     return new PresignedPartDto(partNumber, expected, url, now().plus(ttl));
   }
 
@@ -365,6 +383,7 @@ public class UploadService {
     });
     if (cleanup != null) {
       abortMultipartQuietly(cleanup[0], cleanup[1]);
+      coordination.forget(sessionId);
     }
   }
 
@@ -398,6 +417,7 @@ public class UploadService {
         session.getId(),
         AuditService.metadata("reason", "expired"));
     abortMultipartQuietly(key, storageUploadId);
+    coordination.forget(session.getId());
   }
 
   private UploadSession requireActive(UUID userId, UUID sessionId) {
@@ -607,6 +627,8 @@ public class UploadService {
             "size", session.getTotalSize(),
             "versionId", versionId,
             "uploadSessionId", sessionId));
+    cache.evictOwnerAfterCommit(userId);
+    coordination.forget(sessionId);
     return new CommitOutcome(FileDto.of(file), null);
   }
 
@@ -633,6 +655,7 @@ public class UploadService {
     if (cleanup != null) {
       abortMultipartQuietly(cleanup[0], cleanup[1]);
       deleteObjectQuietly(cleanup[0]);
+      coordination.forget(sessionId);
     }
   }
 

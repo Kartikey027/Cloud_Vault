@@ -1,5 +1,7 @@
 package com.cloudvault.drive.service;
 
+import com.cloudvault.cache.CacheKeys;
+import com.cloudvault.cache.MetadataCache;
 import com.cloudvault.common.ApiException;
 import com.cloudvault.common.Hashes;
 import com.cloudvault.common.PageCursor;
@@ -17,6 +19,7 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,30 +39,36 @@ public class DriveListingService {
   private final DriveQueryRepository queries;
   private final FolderService folderService;
   private final CloudVaultProperties properties;
+  private final MetadataCache cache;
 
   public DriveListingService(
       DriveQueryRepository queries,
       FolderService folderService,
-      CloudVaultProperties properties) {
+      CloudVaultProperties properties,
+      MetadataCache cache) {
     this.queries = queries;
     this.folderService = folderService;
     this.properties = properties;
+    this.cache = cache;
   }
 
   /** @param folderId {@code null} lists the drive root */
   @Transactional(readOnly = true)
   public FolderChildrenResponse listChildren(UUID ownerId, UUID folderId, PageRequest page) {
-    FolderDto folder;
-    String scope;
-    if (folderId == null) {
-      folder = FolderDto.root();
-      scope = ROOT_SCOPE;
-    } else {
-      folder = FolderDto.of(folderService.requireFolder(ownerId, folderId));
-      scope = "children:" + folderId;
+    String scope = folderId == null ? ROOT_SCOPE : "children:" + folderId;
+    if (!properties.cache().enabled()) {
+      return loadChildren(ownerId, folderId, scope, page);
     }
-    Page result = fetch(ownerId, true, true, Target.container(folderId), scope, page);
-    return new FolderChildrenResponse(folder, result.items(), result.nextCursor());
+    // Cache-aside: the generation is read before the query, so a page is never stored under a
+    // generation that a concurrent commit has already superseded.
+    String key = CacheKeys.listing(ownerId, cache.generation(ownerId), scope, page);
+    Optional<FolderChildrenResponse> cached = cache.get(key, FolderChildrenResponse.class);
+    if (cached.isPresent()) {
+      return cached.get();
+    }
+    FolderChildrenResponse response = loadChildren(ownerId, folderId, scope, page);
+    cache.put(key, response, properties.cache().listingTtl());
+    return response;
   }
 
   @Transactional(readOnly = true)
@@ -68,6 +77,30 @@ public class DriveListingService {
     String query = normalizeQuery(rawQuery);
     // The cursor is bound to the query text without carrying it around.
     String scope = "search:" + type + ":" + Hashes.sha256Hex(query).substring(0, 16);
+    if (!properties.cache().enabled()) {
+      return loadSearch(ownerId, query, type, scope, page);
+    }
+    String key = CacheKeys.listing(ownerId, cache.generation(ownerId), scope, page);
+    Optional<ItemPageResponse> cached = cache.get(key, ItemPageResponse.class);
+    if (cached.isPresent()) {
+      return cached.get();
+    }
+    ItemPageResponse response = loadSearch(ownerId, query, type, scope, page);
+    cache.put(key, response, properties.cache().listingTtl());
+    return response;
+  }
+
+  private FolderChildrenResponse loadChildren(
+      UUID ownerId, UUID folderId, String scope, PageRequest page) {
+    FolderDto folder = folderId == null
+        ? FolderDto.root()
+        : FolderDto.of(folderService.requireFolder(ownerId, folderId));
+    Page result = fetch(ownerId, true, true, Target.container(folderId), scope, page);
+    return new FolderChildrenResponse(folder, result.items(), result.nextCursor());
+  }
+
+  private ItemPageResponse loadSearch(
+      UUID ownerId, String query, SearchType type, String scope, PageRequest page) {
     Page result = fetch(
         ownerId,
         type != SearchType.FILE,

@@ -48,6 +48,15 @@ public class UploadPartRepository {
         sessionId);
   }
 
+  /** Bytes streamed through the API so far. Parts sent straight to the store are not counted. */
+  public long sumSizes(UUID sessionId) {
+    Long sum = jdbc.queryForObject(
+        "SELECT coalesce(sum(size_bytes), 0) FROM upload_parts WHERE upload_session_id = ?",
+        Long.class,
+        sessionId);
+    return sum == null ? 0L : sum;
+  }
+
   public void deleteBySessionId(UUID sessionId) {
     jdbc.update("DELETE FROM upload_parts WHERE upload_session_id = ?", sessionId);
   }

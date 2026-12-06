@@ -3,6 +3,7 @@ package com.cloudvault.drive.service;
 import com.cloudvault.audit.AuditAction;
 import com.cloudvault.audit.AuditResourceType;
 import com.cloudvault.audit.AuditService;
+import com.cloudvault.cache.MetadataCache;
 import com.cloudvault.common.ApiException;
 import com.cloudvault.common.Names;
 import com.cloudvault.common.PatchField;
@@ -31,6 +32,7 @@ public class FileService {
   private final DriveQueryRepository queries;
   private final AuditService audit;
   private final CloudVaultProperties properties;
+  private final MetadataCache cache;
   private final Clock clock;
 
   public FileService(
@@ -39,12 +41,14 @@ public class FileService {
       DriveQueryRepository queries,
       AuditService audit,
       CloudVaultProperties properties,
+      MetadataCache cache,
       Clock clock) {
     this.files = files;
     this.folderService = folderService;
     this.queries = queries;
     this.audit = audit;
     this.properties = properties;
+    this.cache = cache;
     this.clock = clock;
   }
 
@@ -88,6 +92,7 @@ public class FileService {
       audit.record(ownerId, AuditAction.FILE_MOVED, AuditResourceType.FILE, fileId,
           AuditService.metadata("oldFolderId", previousFolderId, "newFolderId", newFolderId));
     }
+    cache.evictOwnerAfterCommit(ownerId);
     return FileDto.of(file);
   }
 
@@ -97,6 +102,7 @@ public class FileService {
     file.softDelete(now());
     audit.record(ownerId, AuditAction.FILE_DELETED, AuditResourceType.FILE, fileId,
         AuditService.metadata("name", file.getDisplayName(), "folderId", file.getFolderId()));
+    cache.evictOwnerAfterCommit(ownerId);
   }
 
   /**

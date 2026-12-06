@@ -20,7 +20,9 @@ public record CloudVaultProperties(
     @NotNull @Valid Quota quota,
     @NotNull @Valid Drive drive,
     @NotNull @Valid Storage storage,
-    @NotNull @Valid Upload upload) {
+    @NotNull @Valid Upload upload,
+    @NotNull @Valid Cache cache,
+    @NotNull @Valid RateLimit rateLimit) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -80,5 +82,24 @@ public record CloudVaultProperties(
       @Positive int maxActivePerUser,
       @NotNull Duration partPresignTtl,
       @NotNull Duration sweepInterval,
-      @NotBlank String defaultContentType) {}
+      @NotBlank String defaultContentType,
+      boolean coordinationEnabled,
+      @NotNull Duration coordinationTtl) {}
+
+  /** Metadata cache (Phase 6). Cache-aside; PostgreSQL stays authoritative. */
+  public record Cache(boolean enabled, @NotNull Duration listingTtl) {}
+
+  /**
+   * Rate limiting (Phase 6). Each policy is a fixed window per caller: {@code limit} requests per
+   * {@code window}. {@code api} covers every authenticated endpoint that has no narrower policy.
+   */
+  public record RateLimit(
+      boolean enabled,
+      @NotNull @Valid Policy api,
+      @NotNull @Valid Policy auth,
+      @NotNull @Valid Policy upload,
+      @NotNull @Valid Policy uploadPart) {
+
+    public record Policy(@Positive int limit, @NotNull Duration window) {}
+  }
 }

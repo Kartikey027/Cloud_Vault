@@ -2,6 +2,10 @@
 spring:
   jpa:
     show-sql: false
+  data:
+    redis:
+      # A dedicated database so a test run never touches a developer's Redis.
+      database: 1
 
 management:
   endpoint:
@@ -30,7 +34,13 @@ cloudvault:
     secret-key: bar
     bucket: cloudvault-test
     required-at-startup: false
+  cache:
+    # Enabled only by the tests that exercise it, so the rest of the suite never touches Redis.
+    enabled: false
+  rate-limit:
+    enabled: false
   upload:
+    coordination-enabled: false
     # The 5 MiB S3 minimum for non-final parts is kept; everything else is small so tests stay fast.
     default-chunk-size: 5242880
     min-chunk-size: 5242880

@@ -100,6 +100,13 @@
       <scope>runtime</scope>
     </dependency>
 
+    <!-- Redis (Phase 6): metadata cache, rate limiting, ephemeral upload coordination.
+         Nothing authoritative is stored here; PostgreSQL remains the source of truth. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+
     <!-- Object storage (Phase 4): plain S3 API, so MinIO, S3Mock, AWS S3 and
          any other S3-compatible service are interchangeable behind StorageProvider. -->
     <dependency>

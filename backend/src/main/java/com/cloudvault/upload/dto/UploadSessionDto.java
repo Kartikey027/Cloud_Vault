@@ -9,6 +9,9 @@ import java.util.UUID;
  * Everything a client needs to start, resume or finish an upload: the chunk strategy, the parts the
  * store already holds, and the reservation's expiry. Object keys and storage upload ids are
  * deliberately absent; they are opaque and never leave the server.
+ *
+ * <p>{@code lastActivityAt} and {@code progressBytes} are ephemeral hints from Redis (Phase 6);
+ * they are absent or zero when no hint is available. {@code parts} is authoritative.
  */
 public record UploadSessionDto(
     UUID id,
@@ -23,9 +26,16 @@ public record UploadSessionDto(
     Instant createdAt,
     Instant expiresAt,
     UUID fileId,
-    List<UploadPartDto> parts) {
+    List<UploadPartDto> parts,
+    Instant lastActivityAt,
+    long progressBytes) {
 
   public static UploadSessionDto of(UploadSession session, List<UploadPartDto> parts) {
+    return of(session, parts, null, 0L);
+  }
+
+  public static UploadSessionDto of(
+      UploadSession session, List<UploadPartDto> parts, Instant lastActivityAt, long progressBytes) {
     return new UploadSessionDto(
         session.getId(),
         session.getTargetFolderId(),
@@ -39,6 +49,8 @@ public record UploadSessionDto(
         session.getCreatedAt(),
         session.getExpiresAt(),
         session.getFileId(),
-        parts);
+        parts,
+        lastActivityAt,
+        progressBytes);
   }
 }

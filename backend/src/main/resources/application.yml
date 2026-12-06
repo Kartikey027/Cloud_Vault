@@ -23,6 +23,16 @@ spring:
     enabled: true
     locations: classpath:db/migration
     validate-on-migrate: true
+  data:
+    redis:
+      host: ${CLOUDVAULT_REDIS_HOST:localhost}
+      port: ${CLOUDVAULT_REDIS_PORT:6379}
+      password: ${CLOUDVAULT_REDIS_PASSWORD:}
+      database: ${CLOUDVAULT_REDIS_DATABASE:0}
+      # Redis only holds cache, rate-limit counters and hints, so a slow or missing Redis must
+      # never hold a request for long: fail fast and degrade.
+      timeout: ${CLOUDVAULT_REDIS_TIMEOUT:500ms}
+      connect-timeout: ${CLOUDVAULT_REDIS_CONNECT_TIMEOUT:500ms}
 
 server:
   shutdown: graceful
@@ -35,6 +45,10 @@ management:
     web:
       exposure:
         include: health,info
+  health:
+    redis:
+      # The application degrades gracefully without Redis, so Redis must not decide readiness.
+      enabled: false
   endpoint:
     health:
       probes:
@@ -108,3 +122,23 @@ cloudvault:
     part-presign-ttl: ${CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL:15m}
     sweep-interval: ${CLOUDVAULT_UPLOAD_SWEEP_INTERVAL:5m}
     default-content-type: application/octet-stream
+    # Ephemeral upload hints (Phase 6); nothing depends on them.
+    coordination-enabled: ${CLOUDVAULT_UPLOAD_COORDINATION_ENABLED:true}
+    coordination-ttl: ${CLOUDVAULT_UPLOAD_COORDINATION_TTL:10m}
+  cache:
+    enabled: ${CLOUDVAULT_CACHE_ENABLED:true}
+    listing-ttl: ${CLOUDVAULT_CACHE_LISTING_TTL:30s}
+  rate-limit:
+    enabled: ${CLOUDVAULT_RATE_LIMIT_ENABLED:true}
+    api:
+      limit: ${CLOUDVAULT_RATE_LIMIT_API:600}
+      window: ${CLOUDVAULT_RATE_LIMIT_API_WINDOW:1m}
+    auth:
+      limit: ${CLOUDVAULT_RATE_LIMIT_AUTH:30}
+      window: ${CLOUDVAULT_RATE_LIMIT_AUTH_WINDOW:1m}
+    upload:
+      limit: ${CLOUDVAULT_RATE_LIMIT_UPLOAD:120}
+      window: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_WINDOW:1m}
+    upload-part:
+      limit: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART:1200}
+      window: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART_WINDOW:1m}
