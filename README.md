@@ -5,8 +5,8 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–6 are complete (constitution, backend foundation, identity and security,
-> drive metadata, object storage, upload sessions, Redis integration). See
+> **Status:** Phases 0–7 are complete (constitution, backend foundation, identity and security,
+> drive metadata, object storage, upload sessions, Redis integration, sharing and permissions). See
 > [`docs/STATUS.md`](docs/STATUS.md) for the
 > current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
@@ -21,7 +21,8 @@ source of truth. Kafka is deliberately excluded.
 | S3-compatible object storage behind `StorageProvider`, presigned URLs | Done (Phase 4) |
 | Resumable multipart uploads, quota reservation, checksums, authorised downloads | Done (Phase 5) |
 | Listing cache, rate limiting and upload coordination hints on Redis | Done (Phase 6) |
-| Sharing, versions and recycle bin, background workers, frontend, deployment | Not started (Phases 7–14) |
+| User shares and link shares, live permission checks, audited sharing actions | Done (Phase 7) |
+| Versions and recycle bin, background workers, frontend, deployment | Not started (Phases 8–14) |
 
 ## Repository layout
 
@@ -29,7 +30,7 @@ source of truth. Kafka is deliberately excluded.
 .
 ├── backend/                      Spring Boot modular monolith (Java 21)
 │   ├── src/main/java/com/cloudvault/
-│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V4)
+│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V5)
 │   └── src/test/java/                      Unit tests (*Test) and integration tests (*IT)
 ├── frontend/                     React + TypeScript SPA (Phase 10)
 ├── infra/
@@ -122,7 +123,7 @@ The same matrix runs in CI on every push.
 Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
 clear message rather than failing.
 
-## Implemented API (Phases 1–5)
+## Implemented API (Phases 1–7)
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -147,6 +148,14 @@ clear message rather than failing.
 | `POST` | `/api/v1/uploads/{id}/complete` | Validate parts, assemble the object, create the file |
 | `POST` | `/api/v1/uploads/{id}/abort` | Abort the upload and release the reservation (204) |
 | `GET` | `/api/v1/files/{id}/download` | Authorise, then return a short-lived download URL |
+| `POST` | `/api/v1/shares` | Share a file or folder with a user, or create a link (201; a link's token is returned once) |
+| `GET` | `/api/v1/shares?resourceType=&resourceId=` | The caller's own shares for one item |
+| `GET` | `/api/v1/shares/received` | Items shared with the caller (`limit`, `cursor`) |
+| `DELETE` | `/api/v1/shares/{id}` | Revoke a share the caller created (204) |
+| `GET` | `/api/v1/shares/{token}` | Public: resolve a link to the item it shares |
+| `GET` | `/api/v1/shares/{token}/children` | Public: list a folder reached through a link |
+| `GET` | `/api/v1/shares/{token}/download` | Public: download URL for the linked file |
+| `GET` | `/api/v1/shares/{token}/files/{fileId}/download` | Public: download URL for a file inside the linked folder |
 
 All errors are returned as `application/problem+json` with a stable `code`, a `requestId` and, for
 validation failures, a list of field errors. Every response carries an `X-Request-Id` header.
@@ -156,6 +165,12 @@ through the API or straight to object storage with a presigned URL — then call
 are idempotent by part number, `complete` can be called again safely, and `GET /uploads/{id}`
 lists the parts already stored so an interrupted upload can be resumed. The details are in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8.
+
+Sharing is read-only and checked on every request: a share names a user or carries a link token
+(only its SHA-256 is stored), `VIEW` allows listing and `DOWNLOAD` also allows downloading, and a
+share on a folder covers everything inside it. A revoked or expired share stops working on the
+next request, and a download URL is issued only after the check. The details are in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §10.
 
 ## Configuration
 
@@ -183,7 +198,13 @@ lists the parts already stored so an interrupted upload can be resumed. The deta
 | `CLOUDVAULT_UPLOAD_MAX_ACTIVE` | `10` | Concurrent unfinished uploads per user |
 | `CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL` | `15m` | Lifetime of a part-upload URL |
 | `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often abandoned uploads are expired |
+| `CLOUDVAULT_SHARE_DEFAULT_LINK_TTL` | `7d` | Lifetime of a link share when the client does not choose one |
+| `CLOUDVAULT_SHARE_MAX_TTL` | `365d` | Longest expiry any share may request |
+| `CLOUDVAULT_RATE_LIMIT_SHARE_LINK` / `CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW` | `120` / `1m` | Anonymous calls to the public link endpoints, by remote address |
 | `SPRING_PROFILES_ACTIVE` | `dev` | `dev`, `test` or `prod` |
+
+Redis, cache and the other rate-limit scopes are configured the same way; every variable is
+documented in [`.env.example`](.env.example).
 
 ## Working with multiple agents
 

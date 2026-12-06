@@ -1,6 +1,6 @@
 # CloudVault — Architecture
 
-Living document. Last updated 2026-12-06 (end of Phase 6).
+Living document. Last updated 2026-12-06 (end of Phase 7).
 The product contract lives in [`PROJECT_SPEC.md`](PROJECT_SPEC.md); this file describes how the
 system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.md).
 
@@ -43,12 +43,13 @@ com.cloudvault
 ├── upload                       Upload sessions, parts, completion, expiry, coordination hints
 ├── cache                        Listing and search pages, cache-aside with per-owner generations
 ├── ratelimit                    Fixed-window rate limiting (one Lua script on Redis)
+├── sharing                      User and link shares; live permission checks for the drive
 ├── versions                     Immutable file versions
 ├── quota                        Atomic quota accounting
 └── audit                        Append-only activity events and the activity feed
 ```
 
-Later phases add `sharing`, `jobs` and `admin`.
+Later phases add `jobs` and `admin`.
 Modules depend on `common` and `config`; they do not depend on each other's internals. Cross-module
 interaction goes through services.
 
@@ -180,8 +181,9 @@ listed folder as `folder` (`id: null`, `name: "My Drive"` for the root).
 ### Search
 
 `GET /api/v1/search?q=…&type=ALL|FOLDER|FILE` performs a case-insensitive substring match on
-`normalized_name`, scoped to the caller's live rows, using GIN trigram indexes. Results use the
-same item shape and cursor pagination as listings.
+`normalized_name`, scoped to the caller's live rows and to the items currently shared with the
+caller (§10), using GIN trigram indexes. Results use the same item shape and cursor pagination as
+listings. Because the result depends on shares other users control, a search page is never cached.
 
 ## 7. Object storage
 
@@ -333,10 +335,14 @@ key is gone, and what if Redis is down — and the health endpoint ignores Redis
 
 ### Listing cache
 
-- Cache-aside around `GET /api/v1/folders/{id}/children` and `GET /api/v1/search`: look the page
-  up, and on a miss query PostgreSQL and store the page for `cloudvault.cache.listing-ttl`
-  (default 30 s). PostgreSQL is the authority; a miss, a value written by another version of the
-  code, or an unreachable Redis all fall through to the database.
+- Cache-aside around `GET /api/v1/folders/{id}/children` for the caller's **own** folders: look
+  the page up, and on a miss query PostgreSQL and store the page for
+  `cloudvault.cache.listing-ttl` (default 30 s). PostgreSQL is the authority; a miss, a value
+  written by another version of the code, or an unreachable Redis all fall through to the
+  database.
+- Since Phase 7 two kinds of read are deliberately **not** cached: a folder reached through a
+  share (authorised per request, §10) and search (its result depends on shares other users
+  control). A revocation must be visible on the next request, not after a TTL.
 - The key contains the owner id, the owner's **generation** and a hash of every parameter that
   changes the result (scope, sort, order, limit, cursor), so pages are never shared between users
   or between queries.
@@ -358,9 +364,10 @@ key is gone, and what if Redis is down — and the health endpoint ignores Redis
   window. The window start is part of the key, so a new window is a new key and the old one expires
   on its own.
 - Scopes and defaults (`cloudvault.rate-limit.*`): `auth` 30/min by remote address, `upload`
-  120/min, `upload-part` (`PUT /api/v1/uploads/{id}/parts/{n}`) 1200/min, and `api` (everything
-  else under `/api/v1/**`) 600/min by user id. The interceptor runs after the security filter
-  chain, so an authenticated caller is counted by user id and an anonymous one by address.
+  120/min, `upload-part` (`PUT /api/v1/uploads/{id}/parts/{n}`) 1200/min, `share-link` 120/min by
+  remote address for anonymous calls to the public link endpoints, and `api` (everything else
+  under `/api/v1/**`) 600/min by user id. The interceptor runs after the security filter chain,
+  so an authenticated caller is counted by user id and an anonymous one by address.
 - Every response carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`. A denied request gets
   `429`, a `Retry-After` header and the standard problem document with code `rate_limited`.
 - **Failure policy: fail open.** If the counter cannot be consulted the request is allowed and a
@@ -388,17 +395,91 @@ key is gone, and what if Redis is down — and the health endpoint ignores Redis
 and `cloudvault.upload.coordination-enabled|coordination-ttl`. The `test` profile turns all three
 features off so that only the tests which exercise them touch Redis.
 
-## 10. Audit
+## 10. Sharing and permissions
+
+A share grants one named user, or anybody holding a link token, read-only access to one file or
+one folder. A share never copies data and never changes ownership: the owner keeps every mutation
+right and a recipient can only read. The policy — permission levels, token entropy, expiry
+defaults, revocation — is [ADR-009](DECISIONS.md#adr-009--share-policy-read-only-shares-hashed-link-tokens-live-authorization).
+
+### Model
+
+`shares` (`V5`): `id`, `resource_type` (`FILE` | `FOLDER`), `resource_id` (no foreign key, because
+it is polymorphic), `creator_id`, `recipient_email` **or** `token_hash` (exactly one, enforced by
+a CHECK), `permission` (`VIEW` | `DOWNLOAD`), `created_at`, `expires_at`, `revoked_at`. A partial
+unique index allows one live share per resource and recipient while revoked rows stay for the
+audit trail.
+
+| | User share | Link share |
+|---|---|---|
+| Addressed by | the recipient's normalised e-mail | a 256-bit random token (43 characters, Base64URL) |
+| Stored | `recipient_email` | `token_hash`, the SHA-256 of the token; the raw token is returned once at creation and never stored or logged |
+| Expiry | none unless `expiresAt` is given | `cloudvault.share.default-link-ttl` (7 d) unless given; never longer than `cloudvault.share.max-ttl` (365 d) |
+| Used by | the signed-in recipient | anyone; no account is needed |
+
+`DOWNLOAD` includes `VIEW`: a downloader may also list the folder it was shared. There is no
+`EDIT` level; whether one is needed is a Phase 8 decision.
+
+### Endpoints
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/shares` | owner | Share a file or folder with a user (`recipientEmail`) or create a link (no recipient). A link's token is in the response, once |
+| `GET` | `/api/v1/shares?resourceType=&resourceId=` | owner | The caller's own shares for one item |
+| `GET` | `/api/v1/shares/received` | recipient | Items shared with the caller, newest first, keyset-paginated |
+| `DELETE` | `/api/v1/shares/{shareId}` | creator | Revoke; idempotent |
+| `GET` | `/api/v1/shares/{token}` | anyone | Resolve a link to the item it shares |
+| `GET` | `/api/v1/shares/{token}/children` | anyone | List a folder reached through a link |
+| `GET` | `/api/v1/shares/{token}/download` | anyone | Download URL for the linked file |
+| `GET` | `/api/v1/shares/{token}/files/{fileId}/download` | anyone | Download URL for a file inside the linked folder |
+
+The four `/{token}` routes are the only application endpoints that need no access token, besides
+the authentication endpoints and the health probes. The literal `/received` route is matched
+first, so it is never treated as a token.
+
+### Authorisation
+
+- **Every request is authorised against the current rows.** `ShareAccessService` answers "what may
+  this user do with this item" from PostgreSQL. Nothing is cached and no permission is copied into
+  a token, so a revocation takes effect on the next request.
+- **A share on a folder covers its whole subtree and follows moves.** A recursive CTE walks from
+  the file or folder up to the root and takes the strongest active permission on the way. A file
+  moved out of a shared folder loses the share; a folder moved into it gains the share.
+- **The owner is never restricted by a share.** Rename, move, delete, upload into, share and
+  revoke are owner-only. A recipient can list and, with `DOWNLOAD`, download.
+- **A soft-deleted resource cannot be reached through a share**, even while the share is active.
+- **Listing:** the owner's own folders are cached as before; a folder reached through a share is
+  authorised and read from PostgreSQL on every request. Search covers the caller's own items and
+  everything currently shared with them, and is never cached (§9).
+- **Download:** `GET /api/v1/files/{id}/download` authorises first — owner, or an active
+  `DOWNLOAD` share on the file or on a folder above it — and only then mints a presigned URL for
+  the current version. A `VIEW` share gets `403 share.download_not_allowed`; anything else is
+  reported exactly like a file that does not exist (`404 not_found`), so ids cannot be probed.
+- **Links fail closed and all look the same.** An unknown, revoked, expired or malformed token, or
+  a link to a deleted item, all answer `404 share.not_found` with the same body. A `VIEW` link can
+  resolve and list but not download.
+- **Token hygiene:** link tokens never reach the logs; `RequestPaths` replaces the token segment of
+  a share path with `[redacted]` in the request-id filter and the error handler. A token is not a
+  credential: it is rejected as a bearer token, as an API key header and as a query parameter.
+
+### Rate limiting and audit
+
+Anonymous calls to the link endpoints use their own `share-link` scope (120/min by remote
+address), separate from the owner's `api` budget (§9). Creating and revoking a share write
+`SHARE_CREATED` and `SHARE_REVOKED` audit events (resource type `SHARE`, with the target type and
+the kind of share in the metadata) in the same transaction as the change.
+
+## 11. Audit
 
 - `audit_events` is append-only: `id`, `actor_id`, `action`, `resource_type`, `resource_id`,
   `metadata` (JSONB), `created_at`. Writes use `JdbcTemplate` in the same transaction as the action
   they describe, so an action and its audit record commit or roll back together.
 - Recorded now: registration, sign-in, sign-out, refresh, refresh-token reuse, folder
-  create/rename/move/delete, file rename/move/delete, upload started/aborted/expired/failed and
-  file uploaded.
+  create/rename/move/delete, file rename/move/delete, upload started/aborted/expired/failed,
+  file uploaded, and share created/revoked.
 - `GET /api/v1/activity` returns the caller's own events, newest first, keyset-paginated.
 
-## 11. Configuration and profiles
+## 12. Configuration and profiles
 
 Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProperties`
 (validated at startup). Profiles:
@@ -406,7 +487,7 @@ Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProper
 | Profile | Purpose | Notable defaults |
 |---|---|---|
 | `dev` | Local development (default) | Development JWT secret, `Secure=false` cookie, CORS for `http://localhost:5173`, health details shown |
-| `test` | Integration tests | Test-only secret, 1 MiB default quota, cache, rate limiting and upload hints off, Redis database 1, quiet logging |
+| `test` | Integration tests | Test-only secret, 1 MiB default quota, cache, rate limiting and upload hints off, Redis database 1, 3 database connections per context, quiet logging |
 | `prod` | Deployment | Database URL/user/password and JWT secret are **required** environment variables; `Secure=true`; no health details; OpenAPI off by default |
 
 Secrets are never committed. `.env.example` documents every variable; `.env` is ignored.
@@ -415,17 +496,17 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
 §9. The `prod` profile requires `CLOUDVAULT_REDIS_HOST`, because the base profile falls back to
 `localhost`.
 
-## 12. Database migrations
+## 13. Database migrations
 
 - Flyway, `classpath:db/migration`, validated on migrate; Hibernate runs with `ddl-auto: validate`
   so the mapping and the schema cannot drift silently.
 - Migrations are scoped to the phase that needs them and are never edited after release:
   `V1` baseline (extensions), `V2` identity + audit, `V3` drive, `V4` upload sessions, parts and
-  file versions. Phases 6+ add `V5`, …
+  file versions, `V5` shares. Phases 8+ add `V6`, …
 - Constraints that express invariants (uniqueness, non-negative quota, allowed states) live in the
   database, not only in application code.
 
-## 13. Testing strategy
+## 14. Testing strategy
 
 | Kind | Tooling | Runs in |
 |---|---|---|
@@ -452,21 +533,30 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
   all three features, and the readiness probe stays `UP`.
 - Authorisation is tested from the outside: every test uses HTTP requests with real tokens, and
   cross-user access must produce `404`.
+- Sharing has its own permission-matrix suite (`SharePermissionMatrixIT`): owner, folder `VIEW`,
+  folder `DOWNLOAD`, file `DOWNLOAD`, stranger, and users whose share was revoked, expired or
+  points at a deleted item, each against listing, download, search, "shared with me" and every
+  mutation. `LinkShareIT` proves that every dead link looks the same and that a token is not a
+  credential.
+- Each test class that overrides properties gets its own application context, and Spring keeps
+  every context alive for the whole run. The `test` profile therefore caps the connection pool at
+  3 per context (`spring.datasource.hikari.maximum-pool-size`) and the container is started with
+  `max_connections=200`, so the suite cannot exhaust the server's connections.
 
-## 14. Continuous integration
+## 15. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
 - Java 21 (Temurin), Maven cache, `mvn verify`.
 - A two-leg matrix (`testcontainers`, `embedded`) so both database modes stay working.
 - The outcome is published as a check run (`backend-test-report (<mode>)`) containing test totals,
-  failing tests and Maven error lines; Surefire/Failsafe reports are also uploaded as artifacts.
+  failing tests, the application-side error records behind any `500`, and Maven error lines;
+  Surefire/Failsafe reports are also uploaded as artifacts.
 
-## 15. What comes next
+## 16. What comes next
 
 | Phase | Adds |
 |---|---|
-| 7 | Shares (recipients and hashed link tokens), permission matrix |
 | 8 | New versions of an existing file, restore, recycle bin and retention |
 | 9 | PostgreSQL job queue with leases and retries; cleanup/reconciliation |
 | 10–12 | React SPA: foundation, drive and uploads, sharing and versions |
