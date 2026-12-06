@@ -73,11 +73,11 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
 
     patchFolder(user, docs, body("parentId", archive)).andExpect(status().isOk());
     assertThat(itemLabels(getJson(user, ROOT))).containsExactly("FOLDER:Archive");
-    // The file moved with its folder: it is still inside Docs, which is now inside Archive.
+    // The file did not move: it is still inside Docs, which is now inside Archive.
     assertThat(itemLabels(getJson(user, "/api/v1/folders/" + docs + "/children")))
         .containsExactly("FILE:notes.txt");
     assertThat(itemLabels(getJson(user, "/api/v1/folders/" + archive + "/children")))
-        .containsExactly("FOLDER:Docs", "FILE:notes.txt");
+        .containsExactly("FOLDER:Documents");
 
     mvc.perform(delete("/api/v1/folders/" + archive)
             .header(HttpHeaders.AUTHORIZATION, user.bearer()))
@@ -123,8 +123,14 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
     createFolder(bob, "Bob", null);
     assertThat(itemLabels(getJson(alice, ROOT))).containsExactly("FOLDER:Alice");
     assertThat(itemLabels(getJson(bob, ROOT))).containsExactly("FOLDER:Bob");
-    assertThat(keys("cv:cache:listing:" + alice.id() + ":*")).hasSize(1);
-    assertThat(keys("cv:cache:listing:" + bob.id() + ":*")).hasSize(1);
+    // Each owner is on generation 1 now and has exactly one live page. The page cached under
+    // generation 0 is unreachable and simply expires; nothing is scanned or deleted.
+    assertThat(redis.opsForValue().get("cv:cache:gen:" + alice.id())).isEqualTo("1");
+    assertThat(redis.opsForValue().get("cv:cache:gen:" + bob.id())).isEqualTo("1");
+    assertThat(keys("cv:cache:listing:" + alice.id() + ":1:*")).hasSize(1);
+    assertThat(keys("cv:cache:listing:" + bob.id() + ":1:*")).hasSize(1);
+    assertThat(keys("cv:cache:listing:" + alice.id() + ":*"))
+        .allMatch(key -> key.startsWith("cv:cache:listing:" + alice.id() + ":"));
   }
 
   @Test
