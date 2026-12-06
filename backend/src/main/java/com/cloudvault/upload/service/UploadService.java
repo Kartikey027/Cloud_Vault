@@ -147,14 +147,7 @@ public class UploadService {
     }
     // The name of a new file. A version upload has none: it keeps the name of the file it
     // extends, which is read inside the transaction.
-    String requestedName = null;
-    if (targetFileId == null) {
-      if (request.fileName() == null || request.fileName().isBlank()) {
-        throw ApiException.validation("fileName", "File name is required.");
-      }
-      requestedName = Names.normalize(
-          request.fileName(), "fileName", "File name", properties.drive().maxNameLength());
-    }
+    String requestedName = targetFileId == null ? requireNewFileName(request.fileName()) : null;
     long size = request.size();
     if (size > limits.maxFileSize()) {
       throw new ApiException(
@@ -743,6 +736,14 @@ public class UploadService {
   }
 
   // ---- Request validation ---------------------------------------------------------------------
+
+  /** The name a new file will have; the message matches what bean validation used to answer. */
+  private String requireNewFileName(String raw) {
+    if (raw == null || raw.isBlank()) {
+      throw ApiException.validation("fileName", "File name is required.");
+    }
+    return Names.normalize(raw, "fileName", "File name", properties.drive().maxNameLength());
+  }
 
   private int resolveChunkSize(long size, Long requested) {
     CloudVaultProperties.Upload limits = properties.upload();
