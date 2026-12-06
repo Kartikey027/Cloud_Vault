@@ -184,7 +184,7 @@ public class S3StorageProvider implements StorageProvider {
   @Override
   public List<StoredPart> listParts(String key, String uploadId) {
     List<StoredPart> parts = new ArrayList<>();
-    String marker = null;
+    Integer marker = null;
     try {
       do {
         ListPartsRequest.Builder request = ListPartsRequest.builder()
