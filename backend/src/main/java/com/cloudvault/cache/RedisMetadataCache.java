@@ -30,10 +30,12 @@ public class RedisMetadataCache implements MetadataCache {
   public long generation(UUID ownerId) {
     try {
       String value = redis.opsForValue().get(CacheKeys.generation(ownerId));
-      return value == null ? 1L : Long.parseLong(value);
+      // An owner that has never been invalidated has no key and generation 0. The first INCR
+      // yields 1, so even that first invalidation moves pages cached under 0 out of reach.
+      return value == null ? 0L : Long.parseLong(value);
     } catch (RuntimeException exception) {
       log.debug("Cache generation unavailable for {}: {}", ownerId, exception.getMessage());
-      return 1L;
+      return 0L;
     }
   }
 

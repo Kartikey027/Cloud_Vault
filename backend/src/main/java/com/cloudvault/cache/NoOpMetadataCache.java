@@ -9,7 +9,7 @@ public class NoOpMetadataCache implements MetadataCache {
 
   @Override
   public long generation(UUID ownerId) {
-    return 1L;
+    return 0L;
   }
 
   @Override

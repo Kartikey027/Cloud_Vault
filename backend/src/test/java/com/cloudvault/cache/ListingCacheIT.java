@@ -45,9 +45,13 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
   void creatingAFolderInvalidatesTheListings() throws Exception {
     TestUser user = registerAndLogin("create@example.com");
     assertThat(itemLabels(getJson(user, ROOT))).isEmpty();
+    // Nothing has been invalidated for this owner yet: generation 0.
+    assertThat(redis.opsForValue().get("cv:cache:gen:" + user.id())).isNull();
 
     createFolder(user, "Docs", null);
 
+    // The very first invalidation must move the page cached above out of reach.
+    assertThat(redis.opsForValue().get("cv:cache:gen:" + user.id())).isEqualTo("1");
     assertThat(itemLabels(getJson(user, ROOT))).containsExactly("FOLDER:Docs");
   }
 
@@ -69,7 +73,9 @@ class ListingCacheIT extends AbstractRedisIntegrationTest {
 
     patchFolder(user, docs, body("parentId", archive)).andExpect(status().isOk());
     assertThat(itemLabels(getJson(user, ROOT))).containsExactly("FOLDER:Archive");
-    assertThat(itemLabels(getJson(user, "/api/v1/folders/" + docs + "/children"))).isEmpty();
+    // The file moved with its folder: it is still inside Docs, which is now inside Archive.
+    assertThat(itemLabels(getJson(user, "/api/v1/folders/" + docs + "/children")))
+        .containsExactly("FILE:notes.txt");
     assertThat(itemLabels(getJson(user, "/api/v1/folders/" + archive + "/children")))
         .containsExactly("FOLDER:Docs", "FILE:notes.txt");
 

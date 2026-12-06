@@ -13,7 +13,8 @@ import java.util.UUID;
  * </pre>
  *
  * A listing key carries the owner's generation, so bumping the counter makes every cached page of
- * that owner unreachable at once — no key scans, no forgotten keys.
+ * that owner unreachable at once — no key scans, no forgotten keys. An owner with no counter yet
+ * is at generation 0; the first {@code INCR} makes it 1, so that first bump is not a no-op.
  */
 public final class CacheKeys {
 
