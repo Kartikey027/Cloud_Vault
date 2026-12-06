@@ -23,8 +23,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
     "cloudvault.rate-limit.enabled=true",
     "cloudvault.rate-limit.api.limit=3",
     "cloudvault.rate-limit.api.window=1m",
-    "cloudvault.rate-limit.upload.limit=2",
-    "cloudvault.rate-limit.upload.window=1m",
     "cloudvault.rate-limit.auth.limit=100"
 })
 class RateLimitIT extends AbstractRedisIntegrationTest {
@@ -64,21 +62,6 @@ class RateLimitIT extends AbstractRedisIntegrationTest {
     // Three requests fit in the window; the counter cannot be over- or under-counted by a race.
     assertThat(statuses).filteredOn(status -> status == 200).hasSize(3);
     assertThat(statuses).filteredOn(status -> status == 429).hasSize(7);
-  }
-
-  @Test
-  void uploadSessionsHaveTheirOwnBudget() throws Exception {
-    TestUser user = registerAndLogin("upload-limit@example.com");
-    createSession(user, "one.bin", null, 1024);
-    createSession(user, "two.bin", null, 1024);
-
-    startUpload(user, body("fileName", "three.bin", "size", 1024L))
-        .andExpect(status().isTooManyRequests())
-        .andExpect(jsonPath("$.code").value("rate_limited"));
-
-    // The general API budget is untouched.
-    mvc.perform(get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, user.bearer()))
-        .andExpect(status().isOk());
   }
 
   private List<Integer> sendTogether(List<MockHttpServletRequestBuilder> requests) throws Exception {

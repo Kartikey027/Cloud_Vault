@@ -1,6 +1,7 @@
 package com.cloudvault.upload;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -19,7 +21,13 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
     "cloudvault.upload.coordination-enabled=true",
     "cloudvault.cache.enabled=true",
-    "cloudvault.cache.listing-ttl=60s"
+    "cloudvault.cache.listing-ttl=60s",
+    "cloudvault.rate-limit.enabled=true",
+    "cloudvault.rate-limit.upload.limit=2",
+    "cloudvault.rate-limit.upload.window=1m",
+    "cloudvault.rate-limit.upload-part.limit=100",
+    "cloudvault.rate-limit.api.limit=100",
+    "cloudvault.rate-limit.auth.limit=100"
 })
 class UploadCoordinationIT extends AbstractStorageRedisIntegrationTest {
 
@@ -113,5 +121,20 @@ class UploadCoordinationIT extends AbstractStorageRedisIntegrationTest {
     // The file was created by the upload pipeline, so its listings are invalidated too.
     assertThat(itemLabels(getJson(user, children))).containsExactly("FILE:notes.txt");
     assertThat(itemLabels(getJson(user, root))).containsExactly("FOLDER:Docs");
+  }
+
+  @Test
+  void uploadSessionsHaveTheirOwnRateLimitBudget() throws Exception {
+    TestUser user = registerAndLogin("upload-limit@example.com");
+    createSession(user, "one.bin", null, 1024);
+    createSession(user, "two.bin", null, 1024);
+
+    startUpload(user, body("fileName", "three.bin", "size", 1024L))
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.code").value("rate_limited"));
+
+    // The general API budget is untouched.
+    mvc.perform(get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, user.bearer()))
+        .andExpect(status().isOk());
   }
 }
