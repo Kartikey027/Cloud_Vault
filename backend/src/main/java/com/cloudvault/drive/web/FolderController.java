@@ -10,6 +10,7 @@ import com.cloudvault.drive.service.DriveListingService;
 import com.cloudvault.drive.service.FolderService;
 import com.cloudvault.drive.service.TrashService;
 import com.cloudvault.identity.security.AuthenticatedUser;
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.util.UUID;

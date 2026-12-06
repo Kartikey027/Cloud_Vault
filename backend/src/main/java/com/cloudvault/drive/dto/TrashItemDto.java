@@ -1,6 +1,6 @@
 package com.cloudvault.drive.dto;
 
-import com.cloudvault.drive.repository.DriveQueryRepository.TrashRow;
+import com.cloudvault.drive.repository.TrashQueryRepository.TrashRow;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
