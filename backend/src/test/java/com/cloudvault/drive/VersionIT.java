@@ -249,7 +249,7 @@ class VersionIT extends AbstractStorageIntegrationTest {
   }
 
   @Test
-  void aVersionCannotBeRewrittenNotEvenByTheDatabase() {
+  void aVersionCannotBeRewrittenNotEvenByTheDatabase() throws Exception {
     TestUser user = registerAndLogin("immutable@example.com");
     UUID fileId = insertFile(user.id(), null, "seeded.txt");
     UUID versionId = UUID.randomUUID();
