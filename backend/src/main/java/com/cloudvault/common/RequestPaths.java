@@ -21,7 +21,9 @@ public final class RequestPaths {
     int start = SHARE_PREFIX.length();
     int end = uri.indexOf('/', start);
     String segment = end < 0 ? uri.substring(start) : uri.substring(start, end);
-    if (segment.isEmpty() || isUuid(segment)) {
+    // A share id is a UUID and "received" is a literal route; neither is a token. A real token is
+    // 43 characters long, so it can never collide with either.
+    if (segment.isEmpty() || "received".equals(segment) || isUuid(segment)) {
       return uri;
     }
     return uri.substring(0, start) + REDACTED + (end < 0 ? "" : uri.substring(end));
