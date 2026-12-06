@@ -230,7 +230,8 @@ class VersionIT extends AbstractStorageIntegrationTest {
 
     // A download returns the restored content and names the restored version.
     String download = getJson(user, "/api/v1/files/" + fileId + "/download");
-    assertThat(JsonPath.read(download, "$.versionId")).isEqualTo(firstVersionId.toString());
+    assertThat((String) JsonPath.read(download, "$.versionId"))
+        .isEqualTo(firstVersionId.toString());
     assertThat(JsonPath.<Integer>read(download, "$.size")).isEqualTo(1024);
     assertThat(storedBytes(objectKeyOfVersion(fileId, 1))).isEqualTo(first);
     assertThat(storedBytes(objectKeyOfVersion(fileId, 2))).isEqualTo(second);

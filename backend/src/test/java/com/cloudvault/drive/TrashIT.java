@@ -117,8 +117,9 @@ class TrashIT extends AbstractStorageIntegrationTest {
     String trash = listTrash(user, "").andExpect(status().isOk()).andReturn().getResponse()
         .getContentAsString();
     assertThat(trashLabels(trash)).containsExactly("FILE:notes.txt");
-    assertThat(JsonPath.read(trash, "$.items[0].id")).isEqualTo(fileId.toString());
-    assertThat(JsonPath.read(trash, "$.items[0].parentId")).isEqualTo(folderId.toString());
+    assertThat((String) JsonPath.read(trash, "$.items[0].id")).isEqualTo(fileId.toString());
+    assertThat((String) JsonPath.read(trash, "$.items[0].parentId"))
+        .isEqualTo(folderId.toString());
     Instant deletedAt = Instant.parse(JsonPath.read(trash, "$.items[0].deletedAt"));
     Instant purgeAt = Instant.parse(JsonPath.read(trash, "$.items[0].purgeAt"));
     assertThat(deletedAt).isBetween(before, Instant.now());
