@@ -101,10 +101,17 @@ public class ShareQueryRepository {
   /**
    * The strongest permission a user holds on a file: a share on the file itself or on any folder
    * above it. The file must still exist and not be soft-deleted.
+   *
+   * <p>A share on the file itself is therefore guarded by its own liveness check: the chain below
+   * starts at the file's folder and is empty for a file that is in the bin, which covers an
+   * inherited share but says nothing about a share made directly on the file. A file in the bin
+   * grants nothing (ADR-010).
    */
   public Optional<SharePermission> permissionOnFile(String recipientEmail, UUID fileId, Instant now) {
     String sql = FILE_CHAIN + BEST_PERMISSION.formatted(ACTIVE, """
-        ((s.resource_type = 'FILE' AND s.resource_id = ?::uuid)
+        ((s.resource_type = 'FILE' AND s.resource_id = ?::uuid
+          AND EXISTS (SELECT 1 FROM files live
+                      WHERE live.id = s.resource_id AND live.deleted_at IS NULL))
          OR (s.resource_type = 'FOLDER' AND s.resource_id IN (SELECT id FROM chain)))""");
     return permission(sql, fileId, recipientEmail, now, fileId);
   }
