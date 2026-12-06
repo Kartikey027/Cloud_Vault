@@ -83,7 +83,9 @@ public final class TestDatabase {
     PostgreSQLContainer container = new PostgreSQLContainer(POSTGRES_IMAGE)
         .withDatabaseName("cloudvault")
         .withUsername("cloudvault")
-        .withPassword("cloudvault");
+        .withPassword("cloudvault")
+        // Headroom for the pools of all cached test contexts.
+        .withCommand("postgres", "-c", "max_connections=200");
     container.start();
     url = container.getJdbcUrl();
     username = container.getUsername();

@@ -2,6 +2,13 @@
 spring:
   jpa:
     show-sql: false
+  datasource:
+    hikari:
+      # Every test class that overrides properties gets its own application context, and Spring's
+      # context cache keeps all of them alive for the whole run. A small pool per context keeps
+      # the total far below the server's connection limit (100 by default in the container).
+      maximum-pool-size: 3
+      minimum-idle: 1
   data:
     redis:
       # A dedicated database so a test run never touches a developer's Redis.
