@@ -1,9 +1,10 @@
 # Phase 4 — Object storage adapter
 
-**Status:** not started  
+**Status:** complete (2026-12-06)  
 **Depends on:** Phase 3  
 **Scope (PROJECT_SPEC §10):** StorageProvider interface, MinIO local, bucket setup, presigned operations  
-**Exit gate:** Upload/download smoke test; credentials server-side
+**Exit gate:** Upload/download smoke test; credentials server-side  
+**Deviation:** the local/CI object store is Adobe S3Mock, not MinIO (images withdrawn in 2026) — see [ADR-006](../DECISIONS.md#adr-006--object-storage-s3-api-adapter-s3mock-as-the-local-store)
 
 ## Agent prompt
 

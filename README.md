@@ -5,9 +5,9 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–3 are complete (constitution, backend foundation, identity and security,
-> drive metadata). See [`docs/STATUS.md`](docs/STATUS.md) for the current handoff and
-> [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
+> **Status:** Phases 0–5 are complete (constitution, backend foundation, identity and security,
+> drive metadata, object storage, upload sessions). See [`docs/STATUS.md`](docs/STATUS.md) for the
+> current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
 ## What exists today
 
@@ -17,7 +17,9 @@ source of truth. Kafka is deliberately excluded.
 | Spring Boot 4.2 / Java 21 backend, Flyway migrations, RFC 9457 errors, health probes, OpenAPI | Done (Phase 1) |
 | Registration, sign-in, sign-out, refresh-token rotation, `/api/v1/me`, JWT security | Done (Phase 2) |
 | Folder tree, file metadata, cursor-paginated listing, rename / move / soft delete, search, activity | Done (Phase 3) |
-| Object storage, uploads, Redis, sharing, versions, background workers, frontend, deployment | Not started (Phases 4–14) |
+| S3-compatible object storage behind `StorageProvider`, presigned URLs | Done (Phase 4) |
+| Resumable multipart uploads, quota reservation, checksums, authorised downloads | Done (Phase 5) |
+| Redis, sharing, versions and recycle bin, background workers, frontend, deployment | Not started (Phases 6–14) |
 
 ## Repository layout
 
@@ -44,8 +46,9 @@ source of truth. Kafka is deliberately excluded.
 
 - JDK 21
 - Maven 3.9+
-- Docker — optional. It is needed for the local PostgreSQL/Redis and for the Testcontainers test
-  mode; the `embedded` test mode runs without it.
+- Docker — optional. It is needed for the local PostgreSQL / Redis / object store, for the
+  Testcontainers test mode and for the object-storage tests; the `embedded` database mode runs
+  without it and the object-storage tests are then skipped.
 
 ## Quick start
 
@@ -53,7 +56,7 @@ source of truth. Kafka is deliberately excluded.
 # 1. Configure the environment (optional; defaults are fine for local development)
 cp .env.example .env
 
-# 2. Start PostgreSQL (and Redis)
+# 2. Start PostgreSQL, Redis and the S3-compatible object store (adobe/s3mock)
 docker compose -f infra/docker-compose.yml up -d
 
 # 3. Run the backend (profile "dev" is the default)
@@ -67,6 +70,11 @@ mvn spring-boot:run
 
 The `dev` profile uses a development-only JWT secret. Production (`prod` profile) requires
 `CLOUDVAULT_DB_URL`, `CLOUDVAULT_DB_USER`, `CLOUDVAULT_DB_PASSWORD` and `CLOUDVAULT_JWT_SECRET`.
+
+The backend creates the storage bucket at start-up. The Compose stack runs Adobe S3Mock because
+MinIO's images were withdrawn in September 2026 ([ADR-006](docs/DECISIONS.md)); the application
+only speaks the S3 API, so any other S3-compatible service works by pointing
+`CLOUDVAULT_STORAGE_ENDPOINT` at it.
 
 ### Try the API
 
@@ -109,7 +117,10 @@ run against a real PostgreSQL server:
 
 The same matrix runs in CI on every push.
 
-## Implemented API (Phases 1–3)
+Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
+clear message rather than failing.
+
+## Implemented API (Phases 1–5)
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -127,12 +138,22 @@ The same matrix runs in CI on every push.
 | `DELETE` | `/api/v1/files/{id}` | Soft-delete a file (204) |
 | `GET` | `/api/v1/search` | Search authorised metadata (`q`, `type`, `limit`, `cursor`) |
 | `GET` | `/api/v1/activity` | Paginated audit activity for the current user |
+| `POST` | `/api/v1/uploads` | Create an upload session and reserve quota (201) |
+| `GET` | `/api/v1/uploads/{id}` | Session state and stored parts, for resuming |
+| `PUT` | `/api/v1/uploads/{id}/parts/{partNo}` | Upload one part through the API (raw body, optional `X-Content-SHA256`) |
+| `POST` | `/api/v1/uploads/{id}/parts/{partNo}/presign` | Short-lived URL for uploading one part straight to object storage |
+| `POST` | `/api/v1/uploads/{id}/complete` | Validate parts, assemble the object, create the file |
+| `POST` | `/api/v1/uploads/{id}/abort` | Abort the upload and release the reservation (204) |
+| `GET` | `/api/v1/files/{id}/download` | Authorise, then return a short-lived download URL |
 
 All errors are returned as `application/problem+json` with a stable `code`, a `requestId` and, for
 validation failures, a list of field errors. Every response carries an `X-Request-Id` header.
 
-There is no endpoint that creates a file yet: file rows are created by the upload pipeline in
-Phase 5. Listing, search, rename, move and delete already work on file metadata.
+A file is created by completing an upload: create a session (quota is reserved), send each part —
+through the API or straight to object storage with a presigned URL — then call `complete`. Parts
+are idempotent by part number, `complete` can be called again safely, and `GET /uploads/{id}`
+lists the parts already stored so an interrupted upload can be resumed. The details are in
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8.
 
 ## Configuration
 
@@ -146,6 +167,20 @@ Phase 5. Listing, search, rename, move and delete already work on file metadata.
 | `CLOUDVAULT_COOKIE_SECURE` | `false` (`true` in `prod`) | `Secure` flag on the refresh cookie |
 | `CLOUDVAULT_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` (dev) | Comma-separated allowed origins |
 | `CLOUDVAULT_DEFAULT_QUOTA_BYTES` | `5368709120` | Quota assigned at registration |
+| `CLOUDVAULT_STORAGE_ENDPOINT` | `http://localhost:9090` | S3 endpoint; empty uses AWS S3 |
+| `CLOUDVAULT_STORAGE_PUBLIC_ENDPOINT` | (endpoint) | Address the browser uses for presigned URLs |
+| `CLOUDVAULT_STORAGE_REGION` | `us-east-1` | S3 region |
+| `CLOUDVAULT_STORAGE_BUCKET` | `cloudvault` | Bucket, created at start-up |
+| `CLOUDVAULT_STORAGE_ACCESS_KEY` / `CLOUDVAULT_STORAGE_SECRET_KEY` | `minioadmin` / `change-me` | Object-store credentials (server-side only) |
+| `CLOUDVAULT_STORAGE_PATH_STYLE` | `true` | Path-style addressing (required by most local stores) |
+| `CLOUDVAULT_STORAGE_PRESIGN_TTL` | `5m` | Lifetime of download URLs |
+| `CLOUDVAULT_UPLOAD_DEFAULT_CHUNK_SIZE` | `8388608` | Chunk size when the client does not choose one |
+| `CLOUDVAULT_UPLOAD_MIN_CHUNK_SIZE` / `CLOUDVAULT_UPLOAD_MAX_CHUNK_SIZE` | `5242880` / `67108864` | Allowed chunk sizes |
+| `CLOUDVAULT_UPLOAD_MAX_FILE_SIZE` | `5368709120` | Largest single upload |
+| `CLOUDVAULT_UPLOAD_SESSION_TTL` | `24h` | How long an unfinished upload holds its reservation |
+| `CLOUDVAULT_UPLOAD_MAX_ACTIVE` | `10` | Concurrent unfinished uploads per user |
+| `CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL` | `15m` | Lifetime of a part-upload URL |
+| `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often abandoned uploads are expired |
 | `SPRING_PROFILES_ACTIVE` | `dev` | `dev`, `test` or `prod` |
 
 ## Working with multiple agents

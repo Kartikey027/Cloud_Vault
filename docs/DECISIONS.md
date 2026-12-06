@@ -12,6 +12,7 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-004 | Integration tests run against real PostgreSQL | Accepted | 2026-12-06 |
 | ADR-005 | Audit events from Phase 2/3 onwards | Accepted | 2026-12-06 |
 | ADR-006 | Object storage: S3 API adapter, S3Mock as the local store | Accepted | 2026-12-06 |
+| ADR-007 | Upload protocol: finalize-then-commit with quota reservations | Accepted | 2026-12-06 |
 
 ### Decisions still open (record when the phase starts)
 
@@ -285,3 +286,68 @@ facts changed after the blueprint was written:
 - The storage tests add a container start to the integration suite and do not run on machines
   without Docker.
 - Switching the local store again is a Compose/image change, not a code change.
+
+---
+
+## ADR-007 — Upload protocol: finalize-then-commit with quota reservations
+
+**Status:** Accepted · **Date:** 2026-12-06 · **Phase:** 5
+
+### Context
+
+Phase 5 needs resumable multipart uploads in which quota is never exceeded, completion is
+idempotent, the application never holds a whole file in memory, and a crash between object storage
+and PostgreSQL leaves something that can be repaired rather than a reservation held forever.
+
+### Decision
+
+- **A file row is created only when an upload completes.** An upload in progress is an
+  `upload_sessions` row, never a `files` row, so listings and search never show half-uploaded
+  files and `files.state` keeps its Phase 3 meaning.
+- **Quota is reserved, not spent, while an upload is in progress.** Creation reserves the declared
+  size in the same transaction as the session row; abort, expiry and failure release it;
+  completion turns it into `used_bytes`. Every change is one conditional `UPDATE`, and the database
+  constraint `used_bytes + reserved_bytes <= quota_bytes` is the backstop.
+- **Storage I/O happens outside database transactions.** A session is locked only to change its
+  state. The durable `FINALIZING` state means "the object is being, or has been, assembled"; a later
+  `complete` call, or the sweeper, finishes the job.
+- **Parts are idempotent by session and part number.** Re-sending a part replaces it in the store
+  and in `upload_parts` (`PRIMARY KEY (upload_session_id, part_number)`).
+- **The application never buffers a whole file.** A part sent through the API is streamed in 8 KiB
+  blocks to a temporary file that the store reads, with a hard limit of the expected part size;
+  parts may also go straight to the store through a presigned URL.
+- **Completion is idempotent.** A second `complete` returns the same file.
+- **Failure policy.** A transient storage error leaves the session untouched (`503`, retry). A
+  definitive failure — assembled size differs, declared SHA-256 does not match, the target folder is
+  gone, nothing was assembled — ends the session as `FAILED`, releases the reservation and deletes
+  the object. A mismatch that the client can fix (missing or wrong-sized parts) keeps the session
+  `ACTIVE`.
+- **Expiry is both lazy and scheduled.** Touching an expired session expires it
+  (`410 upload.expired`); `UploadMaintenanceService` sweeps abandoned sessions every
+  `sweep-interval` and finishes interrupted finalizations.
+- **Duplicate file names stay allowed** (Phase 3 behaviour): an upload never overwrites an existing
+  file. Uploading a new version of an existing file is Phase 8.
+
+### Alternatives considered
+
+- **Create the `files` row first, in `UPLOADING` state, and flip it to `ACTIVE` on completion.**
+  Makes "my uploads" a listing query, but half-uploaded files leak into every listing and search,
+  and a failed upload has to clean up a row users could already see.
+- **Reserve quota in application memory or Redis.** The reservation is lost on restart, which is
+  exactly when abandoned uploads need it most.
+- **Assemble inside one database transaction.** Holds row locks for the length of a network call
+  and leaves an ambiguous transaction after a crash; the two-phase approach with a durable
+  intermediate state is recoverable.
+- **Buffer each part in memory.** Simpler, but a 64 MiB part per concurrent request is not
+  acceptable.
+
+### Consequences
+
+- A crash between assembly and the metadata commit leaves a `FINALIZING` session; the sweeper
+  completes it, so the object is never orphaned silently.
+- `upload_parts` records only parts streamed through the API. For direct uploads the store's
+  `ListParts` is authoritative.
+- Verifying a declared whole-file checksum costs one streamed read of the object at completion, and
+  only when the client declared one.
+- Deleting a file does not reduce `used_bytes` yet: soft-deleted items keep their bytes until the
+  recycle bin and retention rules exist (Phase 8).

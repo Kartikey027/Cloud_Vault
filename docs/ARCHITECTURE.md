@@ -35,13 +35,17 @@ system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.m
 com.cloudvault
 ├── CloudVaultApplication        Spring Boot entry point
 ├── common                       Errors (RFC 9457), request IDs, cursors, normalisation
-├── config                       Typed configuration, security, JWT, OpenAPI, JSON
+├── config                       Typed configuration, security, JWT, OpenAPI, JSON, scheduling
 ├── identity                     Users, sessions, authentication, quota account, /me
-├── drive                        Folders, files, listing, search
+├── drive                        Folders, files, listing, search, download URLs
+├── storage                      StorageProvider over the S3 API; the only code that knows buckets
+├── upload                       Upload sessions, parts, completion, expiry
+├── versions                     Immutable file versions
+├── quota                        Atomic quota accounting
 └── audit                        Append-only activity events and the activity feed
 ```
 
-Later phases add `storage`, `upload`, `sharing`, `versions`, `quota`, `jobs` and `admin`.
+Later phases add `sharing`, `jobs` and `admin`.
 Modules depend on `common` and `config`; they do not depend on each other's internals. Cross-module
 interaction goes through services.
 
@@ -133,9 +137,10 @@ Decision: [ADR-002](DECISIONS.md#adr-002--folder-semantics-and-root-addressing).
   (lower-cased) which drives uniqueness and sorting.
 - Files keep `display_name` / `normalized_name` but **allow duplicate names**, matching the
   behaviour of mainstream drives.
-- `files.current_version_id` is a plain UUID until the `file_versions` table arrives (Phase 5).
-- File rows are created by the upload pipeline (Phase 5). Until then `PATCH` / `DELETE` and the
-  listings operate on rows that pipeline inserted; Phase 3 tests seed them with SQL.
+- `files.current_version_id` points at the file's current `file_versions` row (foreign key added
+  in `V4`).
+- File rows are created by the upload pipeline when an upload completes (§8). The Phase 3 tests
+  still seed rows with SQL so that rename, move and delete are covered without an object store.
 
 ### Invariants
 
@@ -173,16 +178,153 @@ listed folder as `folder` (`id: null`, `name: "My Drive"` for the root).
 `normalized_name`, scoped to the caller's live rows, using GIN trigram indexes. Results use the
 same item shape and cursor pagination as listings.
 
-## 7. Audit
+## 7. Object storage
+
+Decision: [ADR-006](DECISIONS.md#adr-006--object-storage-s3-api-adapter-s3mock-as-the-local-store).
+
+`StorageProvider` is the only code that knows about buckets, endpoints or credentials.
+`S3StorageProvider` implements it with the AWS SDK for Java v2 and plain S3 calls, so AWS S3, a
+self-hosted MinIO build or any other S3-compatible service is a configuration change. Local
+development and the integration tests use Adobe S3Mock (`adobe/s3mock:5.2.3`).
+
+| Operation | Purpose |
+|---|---|
+| `ensureBucket` | Create the bucket, or verify that it is reachable |
+| `put`, `stat`, `open`, `delete` | Single objects; `open` returns a stream |
+| `createMultipartUpload`, `uploadPart`, `listParts`, `completeMultipartUpload`, `abortMultipartUpload` | Multipart uploads |
+| `presignUploadPart`, `presignGet` | Short-lived URLs for one object and one action |
+
+Rules:
+
+- **Object keys are random and opaque**: `objects/<uuid>`. A file name never appears in a key, so
+  renaming a file cannot orphan an object and names cannot leak through storage paths or logs.
+- **The bucket is created or verified at start-up.** In `prod` a failure aborts start-up
+  (`required-at-startup: true`); in `dev` and `test` it is logged and uploads then fail with
+  `503 storage_error`.
+- **Presigned URLs are minted only by application code that has already authorised the caller**,
+  are scoped to one object and one HTTP action, and expire after `presign-ttl` (5 min) or
+  `part-presign-ttl` (15 min). They are SigV4 query-signed, so they contain the access key id —
+  that is inherent to the scheme — but never the secret key.
+- **Credentials exist only in the `S3Client` / `S3Presigner` beans.** No DTO, log line or OpenAPI
+  document contains them, and storage failures are reported without endpoint, bucket or key details.
+- `public-endpoint` is the address the *browser* should use for presigned URLs when it differs from
+  the address the application itself uses.
+
+Failures: `ObjectNotFoundException` becomes `404 not_found`; any other `StorageException` becomes
+`503 storage_error` (`StorageExceptionHandler`). The cause is logged, never returned.
+
+S3Mock does not validate presigned signatures or expiry and implements no bucket CORS. Tests
+therefore assert the scope and `X-Amz-Expires` of a URL at the application layer; proving that an
+expired URL is rejected needs a stricter store.
+
+## 8. Upload sessions
+
+Decision: [ADR-007](DECISIONS.md#adr-007--upload-protocol-finalize-then-commit-with-quota-reservations).
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/uploads` | Validate, reserve quota, start a multipart upload (201) |
+| `GET` | `/api/v1/uploads/{id}` | State and stored parts, for resuming |
+| `PUT` | `/api/v1/uploads/{id}/parts/{partNo}` | Stream one part through the API |
+| `POST` | `/api/v1/uploads/{id}/parts/{partNo}/presign` | Short-lived URL for one part, sent straight to the store |
+| `POST` | `/api/v1/uploads/{id}/complete` | Validate, assemble, commit File + FileVersion |
+| `POST` | `/api/v1/uploads/{id}/abort` | End the session and release the reservation (204) |
+| `GET` | `/api/v1/files/{id}/download` | Authorise, then return a short-lived download URL |
+
+A session is addressed by an opaque id and is only ever looked up together with the caller's user
+id, so another user's session is reported as `404` exactly like one that does not exist.
+
+### Chunk strategy
+
+`chunkSize` is optional. When omitted the default is 8 MiB; when given it must be between 5 MiB
+(the S3 minimum for every part but the last) and 64 MiB. `partCount = ceil(size / chunkSize)` and
+may not exceed 10 000. A file smaller than the chunk size is a single part, and that part may be
+smaller than 5 MiB. Every part except the last must be exactly `chunkSize` bytes.
+
+### Lifecycle
+
+```text
+ACTIVE ──complete──▶ FINALIZING ──metadata commit──▶ COMPLETED
+  └──abort / expiry / definitive failure──▶ ABORTED | EXPIRED | FAILED
+```
+
+`FINALIZING` is durable: the object is being (or has been) assembled in the store, so a crash
+before the metadata commit can be finished by a later `complete` call or by the sweeper.
+
+Completion, in order:
+
+1. Read the session under `SELECT … FOR UPDATE`; a second call on a `COMPLETED` session returns the
+   same file.
+2. `ListParts` in the store — the authoritative list — and check that parts `1..partCount` exist
+   with the expected sizes. If the client sent a `parts` list, every part number and eTag must
+   match. Nothing is committed on a mismatch and the session stays `ACTIVE`.
+3. Move the session to `FINALIZING` and release the lock.
+4. Assemble the object, then verify its size and, when the client declared one, its SHA-256 (the
+   object is streamed through the digest, never buffered).
+5. In **one transaction**: insert the `files` row, insert its first `file_versions` row, point the
+   file at that version, turn the reservation into `used_bytes`, mark the session `COMPLETED` and
+   write the audit event.
+
+### Quota
+
+| Event | Effect on `quota_accounts` |
+|---|---|
+| Session created | `reserved_bytes += size`, conditional on `used + reserved + size <= quota` |
+| Abort, expiry, failure | `reserved_bytes -= size`, exactly once |
+| Completion | `reserved_bytes -= size`, `used_bytes += size` |
+
+Each change is one conditional `UPDATE`, so the row lock makes check and change a single atomic
+step; the database constraint `used_bytes + reserved_bytes <= quota_bytes` is the backstop. The
+reservation and the session row commit together. A request that does not fit gets
+`409 quota.exceeded` and reserves nothing.
+
+### Streaming
+
+A part uploaded through `PUT` is streamed from the request in 8 KiB blocks into a temporary file
+that the store reads back; a stream that exceeds the expected part size is rejected without being
+written out. The alternative is a presigned part URL, where the bytes never touch the application.
+The application therefore never holds a whole file in memory, and the only per-request state is
+one chunk on disk.
+
+### Failure and recovery
+
+| Situation | Result |
+|---|---|
+| Object storage unreachable or slow | `503 storage_error`; the session is unchanged and the client retries |
+| Parts missing, wrong size, or eTag mismatch | `409`; the session stays `ACTIVE` so the client can fix it |
+| Assembled size differs, declared checksum does not match, target folder gone, nothing assembled | `409`; the session becomes `FAILED`, the reservation is released and the object is deleted |
+| Session past `expires_at` | `410 upload.expired` on access; the reservation is released lazily, or by the sweeper |
+| Process dies between assembly and the metadata commit | Session stays `FINALIZING`; `complete` again, or the sweeper, commits it |
+
+`UploadMaintenanceService` runs every `sweep-interval` (5 min by default). It expires abandoned
+`ACTIVE` sessions and finishes interrupted `FINALIZING` ones, selecting rows with
+`FOR UPDATE SKIP LOCKED` so several instances can run it. The database transition commits first;
+discarding the multipart upload in the store afterwards is best effort, because storage garbage
+can be reclaimed later while a held reservation cannot.
+
+### Error codes
+
+`quota.exceeded` (409), `upload.too_many_active` (409), `upload.file_too_large` (413),
+`upload.too_many_parts` (413), `upload.invalid_part_size` (400 from the API, 409 from completion),
+`upload.checksum_mismatch` (400 for a part, 409 for the object), `upload.invalid_body` (400),
+`upload.not_ready` (409), `upload.incomplete` (409), `upload.part_mismatch` (409),
+`upload.unexpected_part` (409), `upload.not_active` (409), `upload.expired` (410),
+`upload.finalizing` (409), `upload.already_completed` (409), `upload.finalization_failed` (409),
+`upload.target_folder_missing` (409), `file.no_content` (409).
+
+## 9. Audit
 
 - `audit_events` is append-only: `id`, `actor_id`, `action`, `resource_type`, `resource_id`,
   `metadata` (JSONB), `created_at`. Writes use `JdbcTemplate` in the same transaction as the action
   they describe, so an action and its audit record commit or roll back together.
 - Recorded now: registration, sign-in, sign-out, refresh, refresh-token reuse, folder
-  create/rename/move/delete, file rename/move/delete.
+  create/rename/move/delete, file rename/move/delete, upload started/aborted/expired/failed and
+  file uploaded.
 - `GET /api/v1/activity` returns the caller's own events, newest first, keyset-paginated.
 
-## 8. Configuration and profiles
+## 10. Configuration and profiles
 
 Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProperties`
 (validated at startup). Profiles:
@@ -195,16 +337,17 @@ Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProper
 
 Secrets are never committed. `.env.example` documents every variable; `.env` is ignored.
 
-## 9. Database migrations
+## 11. Database migrations
 
 - Flyway, `classpath:db/migration`, validated on migrate; Hibernate runs with `ddl-auto: validate`
   so the mapping and the schema cannot drift silently.
 - Migrations are scoped to the phase that needs them and are never edited after release:
-  `V1` baseline (extensions), `V2` identity + audit, `V3` drive. Phases 4+ add `V4`, `V5`, …
+  `V1` baseline (extensions), `V2` identity + audit, `V3` drive, `V4` upload sessions, parts and
+  file versions. Phases 6+ add `V5`, …
 - Constraints that express invariants (uniqueness, non-negative quota, allowed states) live in the
   database, not only in application code.
 
-## 10. Testing strategy
+## 12. Testing strategy
 
 | Kind | Tooling | Runs in |
 |---|---|---|
@@ -218,10 +361,14 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
   (`auto` | `testcontainers` | `embedded`). See
   [ADR-004](DECISIONS.md#adr-004--integration-tests-run-against-real-postgresql).
 - All integration tests share the same database and truncate it before each test.
+- Tests that need object storage extend `AbstractStorageIntegrationTest`. `TestStorage` starts one
+  S3Mock container (`adobe/s3mock:5.2.3`, overridable with `-Dcloudvault.test.s3-image`) per JVM;
+  when Docker is unavailable those tests are skipped with a clear assumption message instead of
+  failing, so `mvn verify` still works without Docker.
 - Authorisation is tested from the outside: every test uses HTTP requests with real tokens, and
   cross-user access must produce `404`.
 
-## 11. Continuous integration
+## 13. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
@@ -230,15 +377,13 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
 - The outcome is published as a check run (`backend-test-report (<mode>)`) containing test totals,
   failing tests and Maven error lines; Surefire/Failsafe reports are also uploaded as artifacts.
 
-## 12. What comes next
+## 14. What comes next
 
 | Phase | Adds |
 |---|---|
-| 4 | `StorageProvider`, MinIO locally, presigned operations |
-| 5 | Upload sessions, chunking, quota reservations, checksums |
 | 6 | Redis cache-aside, rate limiting, ephemeral upload coordination |
 | 7 | Shares (recipients and hashed link tokens), permission matrix |
-| 8 | Immutable versions, restore, recycle bin and retention |
+| 8 | New versions of an existing file, restore, recycle bin and retention |
 | 9 | PostgreSQL job queue with leases and retries; cleanup/reconciliation |
 | 10–12 | React SPA: foundation, drive and uploads, sharing and versions |
 | 13–14 | Hardening, then deployment, demo data and runbooks |
