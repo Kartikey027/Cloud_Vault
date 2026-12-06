@@ -1,6 +1,5 @@
 package com.cloudvault.identity.web;
 
-import com.cloudvault.common.ApiException;
 import com.cloudvault.identity.dto.MeResponse;
 import com.cloudvault.identity.security.AuthenticatedUser;
 import com.cloudvault.identity.service.ProfileService;
@@ -23,9 +22,6 @@ public class MeController {
 
   @GetMapping
   public MeResponse me(@AuthenticationPrincipal AuthenticatedUser user) {
-    if (user == null) {
-      throw ApiException.unauthorized("unauthorized", "Authentication is required to access this resource.");
-    }
-    return profileService.getProfile(user.id());
+    return profileService.getProfile(AuthenticatedUser.require(user).id());
   }
 }

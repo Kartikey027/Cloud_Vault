@@ -3,6 +3,7 @@ package com.cloudvault.audit;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,6 +32,15 @@ public class AuditService {
     this.jdbc = jdbc;
     this.jsonMapper = jsonMapper;
     this.clock = clock;
+  }
+
+  /** Builds an event payload from key/value pairs; unlike {@code Map.of} it accepts null values. */
+  public static Map<String, Object> metadata(Object... keyValues) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    for (int index = 0; index < keyValues.length; index += 2) {
+      map.put(String.valueOf(keyValues[index]), keyValues[index + 1]);
+    }
+    return map;
   }
 
   /**
