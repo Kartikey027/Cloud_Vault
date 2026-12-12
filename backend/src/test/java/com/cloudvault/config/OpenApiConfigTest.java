@@ -31,10 +31,11 @@ class OpenApiConfigTest {
     OpenAPI openApi = document();
     OpenApiConfig.describeResponses(openApi);
 
+    // The model sorts `required`, so the assertion does not depend on the order.
     assertThat(openApi.getComponents().getSchemas().get("MeResponse").getRequired())
-        .containsExactly("id", "displayName");
+        .containsExactlyInAnyOrder("id", "displayName");
     assertThat(openApi.getComponents().getSchemas().get("FolderDto").getRequired())
-        .containsExactly("id", "parentId");
+        .containsExactlyInAnyOrder("id", "parentId");
   }
 
   @Test
