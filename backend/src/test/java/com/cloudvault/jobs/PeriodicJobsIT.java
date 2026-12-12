@@ -61,7 +61,8 @@ class PeriodicJobsIT extends AbstractStorageIntegrationTest {
     mvc.perform(delete("/api/v1/files/" + fileId)
             .header(HttpHeaders.AUTHORIZATION, user.bearer()))
         .andExpect(status().isNoContent());
-    jdbc.update("UPDATE files SET deleted_at = deleted_at - interval '31 days' WHERE id = ?", fileId);
+    jdbc.update(
+        "UPDATE files SET deleted_at = deleted_at - interval '31 days' WHERE id = ?", fileId);
 
     runJob(JobType.TRASH_PURGE);
 
@@ -84,7 +85,8 @@ class PeriodicJobsIT extends AbstractStorageIntegrationTest {
 
     for (JobType type : JobType.values()) {
       Map<String, Object> row = jdbc.queryForMap(
-          "SELECT state, coalesce(last_error, '') AS last_error FROM background_jobs WHERE type = ?",
+          "SELECT state, coalesce(last_error, '') AS last_error FROM background_jobs "
+              + "WHERE type = ?",
           type.name());
       assertThat(row.get("state")).as("%s: %s", type, row.get("last_error")).isEqualTo("DONE");
     }

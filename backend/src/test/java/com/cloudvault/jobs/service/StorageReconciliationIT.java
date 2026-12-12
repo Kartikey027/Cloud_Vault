@@ -31,8 +31,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Storage reconciliation (ADR-011): what the object store holds and the database no longer refers
- * to is reclaimed — and nothing else is. The references are the real database; the store is a fake
- * so that the age of an object, which a real server will not let a test choose, can be decided.
+ * to is reclaimed — and nothing else is. The references are the real database; the store is a
+ * fake so that the age of an object, which a real server will not let a test choose, can be
+ * decided.
  */
 class StorageReconciliationIT extends AbstractIntegrationTest {
 
@@ -89,21 +90,28 @@ class StorageReconciliationIT extends AbstractIntegrationTest {
     insertSession(owner, ObjectKeys.random(), "FINALIZING", "finalizing-upload");
     insertSession(owner, ObjectKeys.random(), "ABORTED", "ended-upload");
 
-    storage.uploads.put("stray", new MultipartUploadInfo(ObjectKeys.random(), "stray-upload", old()));
-    storage.uploads.put("active", new MultipartUploadInfo(ObjectKeys.random(), "active-upload", old()));
+    // The fake keeps its uploads under their storage-side id, which is what aborting addresses.
     storage.uploads.put(
-        "finalizing", new MultipartUploadInfo(ObjectKeys.random(), "finalizing-upload", old()));
-    storage.uploads.put("ended", new MultipartUploadInfo(ObjectKeys.random(), "ended-upload", old()));
+        "stray-upload", new MultipartUploadInfo(ObjectKeys.random(), "stray-upload", old()));
     storage.uploads.put(
-        "young", new MultipartUploadInfo(ObjectKeys.random(), "young-upload", Instant.now()));
+        "active-upload", new MultipartUploadInfo(ObjectKeys.random(), "active-upload", old()));
     storage.uploads.put(
-        "foreign", new MultipartUploadInfo("objects/not-a-uuid", "foreign-upload", old()));
+        "finalizing-upload",
+        new MultipartUploadInfo(ObjectKeys.random(), "finalizing-upload", old()));
+    storage.uploads.put(
+        "ended-upload", new MultipartUploadInfo(ObjectKeys.random(), "ended-upload", old()));
+    storage.uploads.put(
+        "young-upload",
+        new MultipartUploadInfo(ObjectKeys.random(), "young-upload", Instant.now()));
+    storage.uploads.put(
+        "foreign-upload", new MultipartUploadInfo("objects/not-a-uuid", "foreign-upload", old()));
 
     int aborted = reconciliation().abortStrayMultipartUploads(context());
 
     assertThat(aborted).isEqualTo(2);
     assertThat(storage.uploads.keySet())
-        .containsExactlyInAnyOrder("active", "finalizing", "young", "foreign");
+        .containsExactlyInAnyOrder(
+            "active-upload", "finalizing-upload", "young-upload", "foreign-upload");
   }
 
   @Test

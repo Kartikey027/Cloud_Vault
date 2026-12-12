@@ -5,7 +5,10 @@ package com.cloudvault.jobs.domain;
  * constraint in {@code V7} lists the same values.
  */
 public enum JobType {
-  /** Expires abandoned upload sessions, finishes interrupted finalizations and aborts stray multipart uploads. */
+  /**
+   * Expires abandoned upload sessions, finishes interrupted finalizations and aborts stray
+   * multipart uploads.
+   */
   UPLOAD_CLEANUP,
   /** Deletes the objects no version row and no live upload session refers to. */
   ORPHAN_RECONCILE,

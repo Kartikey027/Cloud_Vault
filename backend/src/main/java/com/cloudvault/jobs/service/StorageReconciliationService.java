@@ -98,7 +98,8 @@ public class StorageReconciliationService {
       }
     }
     if (!failed.isEmpty()) {
-      throw new IllegalStateException("Could not delete " + failed.size() + " unreferenced object(s)");
+      throw new IllegalStateException(
+          "Could not delete " + failed.size() + " unreferenced object(s)");
     }
     return deleted;
   }

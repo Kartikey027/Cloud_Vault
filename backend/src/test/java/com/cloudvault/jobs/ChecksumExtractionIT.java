@@ -184,6 +184,7 @@ class ChecksumExtractionIT extends AbstractStorageIntegrationTest {
 
   private int metadataCount(UUID versionId) {
     return jdbc.queryForObject(
-        "SELECT count(*) FROM file_version_metadata WHERE version_id = ?", Integer.class, versionId);
+        "SELECT count(*) FROM file_version_metadata WHERE version_id = ?",
+        Integer.class, versionId);
   }
 }

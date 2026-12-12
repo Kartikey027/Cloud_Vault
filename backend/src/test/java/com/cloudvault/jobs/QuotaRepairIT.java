@@ -65,6 +65,10 @@ class QuotaRepairIT extends AbstractIntegrationTest {
     UUID fileId = insertFile(user, null, "report.txt");
     insertVersion(fileId, 1000);
     insertSession(user, "ACTIVE", 300, null);
+    // The counters already agree with the rows.
+    jdbc.update(
+        "UPDATE quota_accounts SET used_bytes = 1000, reserved_bytes = 300 WHERE user_id = ?",
+        user);
 
     runJob(JobType.QUOTA_REPAIR);
 

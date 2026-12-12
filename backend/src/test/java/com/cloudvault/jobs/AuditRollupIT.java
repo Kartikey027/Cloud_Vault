@@ -20,8 +20,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Audit aggregation (ADR-011): one row per UTC day and action. The last two days are recomputed on
- * every run, so the counts follow new events and a late event is picked up — and because nothing is
- * incremented, a run that happens twice says the same thing.
+ * every run, so the counts follow new events and a late event is picked up — and because nothing
+ * is incremented, a run that happens twice says the same thing.
  */
 class AuditRollupIT extends AbstractIntegrationTest {
 

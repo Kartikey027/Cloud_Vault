@@ -8,7 +8,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-/** Orphan reconciliation: deletes the objects no version row and no live upload session refers to. */
+/**
+ * Orphan reconciliation: deletes the objects no version row and no live upload session refers to.
+ */
 @Component
 public class OrphanReconcileHandler implements JobHandler {
 

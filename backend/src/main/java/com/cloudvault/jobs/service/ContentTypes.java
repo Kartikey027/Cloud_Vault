@@ -64,7 +64,10 @@ public final class ContentTypes {
     return true;
   }
 
-  /** Text is valid UTF-8 without control characters other than tab, line feed, carriage return and form feed. */
+  /**
+   * Text is valid UTF-8 without control characters other than tab, line feed, carriage return and
+   * form feed.
+   */
   private static boolean isText(byte[] head) {
     int end = completeUtf8Prefix(head);
     if (end == 0) {

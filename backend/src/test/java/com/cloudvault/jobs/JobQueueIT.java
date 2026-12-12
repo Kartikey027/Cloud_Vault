@@ -347,8 +347,8 @@ class JobQueueIT extends AbstractIntegrationTest {
     assertThat(third.id()).isEqualTo(running);
     assertThat(fourth.id()).isEqualTo(fresh);
     jdbc.update(
-        "UPDATE background_jobs SET finished_at = now() - interval '8 days' WHERE id IN (?, ?, ?)",
-        done, failed, fresh);
+        "UPDATE background_jobs SET finished_at = now() - interval '8 days' WHERE id IN (?, ?)",
+        done, failed);
 
     assertThat(jobs.pruneFinished()).isEqualTo(2);
 

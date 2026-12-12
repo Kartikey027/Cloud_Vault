@@ -41,7 +41,9 @@ public class JobService {
   public Optional<UUID> enqueue(JobType type, String dedupeKey, Instant runAt, int maxAttempts) {
     UUID id = UUID.randomUUID();
     Instant now = clock.instant();
-    return jobs.insert(id, type, dedupeKey, maxAttempts, runAt, now) ? Optional.of(id) : Optional.empty();
+    return jobs.insert(id, type, dedupeKey, maxAttempts, runAt, now)
+        ? Optional.of(id)
+        : Optional.empty();
   }
 
   /** Enqueues a periodic job, keyed by its type, unless one of that type is still unfinished. */
@@ -79,7 +81,8 @@ public class JobService {
     String message = describe(error);
     boolean updated = claim.attempt() >= claim.maxAttempts()
         ? jobs.fail(claim.id(), claim.leaseToken(), message, now)
-        : jobs.retry(claim.id(), claim.leaseToken(), now.plus(backoff(claim.attempt())), message, now);
+        : jobs.retry(
+            claim.id(), claim.leaseToken(), now.plus(backoff(claim.attempt())), message, now);
     if (!updated) {
       throw new LeaseLostException(claim.id());
     }

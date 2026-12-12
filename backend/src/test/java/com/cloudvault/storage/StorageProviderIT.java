@@ -258,7 +258,9 @@ class StorageProviderIT extends AbstractStorageIntegrationTest {
         .doesNotContain(uploadId);
     storage.delete(first);
     storage.delete(second);
-    assertThat(storage.listObjects()).extracting(StoredObjectInfo::key).doesNotContain(first, second);
+    assertThat(storage.listObjects())
+        .extracting(StoredObjectInfo::key)
+        .doesNotContain(first, second);
   }
 
   private static String rootCause(Throwable throwable) {
