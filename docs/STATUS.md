@@ -36,8 +36,8 @@ DO NOT: introduce Kafka, rewrite completed phases, invent test results, or chang
 | 9 — Durable worker system | complete | Lease expiry, retry, duplicate execution and process restart tests | `JobQueueIT`, `StorageReconciliationIT`, `ChecksumExtractionIT`, `QuotaRepairIT`, `AuditRollupIT`, `PeriodicJobsIT`, `SchedulingConfigIT`, `SchedulingEnabledIT`, `ContentTypesTest`, ADR-011 |
 | 10–14 | not started | — | prompts in `docs/phases/` |
 
-Phases 0–3 were merged into `main` through PR #1 and Phases 4–8 through PR #2. Phase 9 is on
-`arena/c3d94cc9-cloud-vault`, on top of `main`, and is open as PR #3.
+Phases 0–3 were merged into `main` through PR #1, Phases 4–8 through PR #2 and Phase 9 through
+PR #3 (merge commit `6c9d1aa`).
 
 ## Implemented
 
