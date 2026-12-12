@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { request } from './client';
+import { call, request } from './client';
 import { ApiError, asApiError, networkError, toApiError } from './problem';
 
 const PROBLEM = {
@@ -92,12 +92,17 @@ describe('request', () => {
     });
   });
 
+  it('returns the body whatever 2xx status the API answers with', async () => {
+    const created = new Response('{"id":1}', { status: 201 });
+    await expect(request(async () => ({ data: { id: 1 }, response: created }))).resolves.toEqual({ id: 1 });
+  });
+
   it('throws the problem of a failed call', async () => {
     const response = problemResponse(PROBLEM);
-    const call = request(async () => ({ error: PROBLEM, response }));
+    const rejected = request(async () => ({ error: PROBLEM, response }));
 
-    await expect(call).rejects.toBeInstanceOf(ApiError);
-    await expect(call).rejects.toMatchObject({ code: 'validation_error', status: 400 });
+    await expect(rejected).rejects.toBeInstanceOf(ApiError);
+    await expect(rejected).rejects.toMatchObject({ code: 'validation_error', status: 400 });
   });
 
   it('throws when a successful call has no body', async () => {
@@ -107,10 +112,25 @@ describe('request', () => {
   });
 
   it('throws a network error when the call never reached the server', async () => {
-    const call = request(async () => {
+    const unreachable = request(async () => {
       throw new TypeError('Failed to fetch');
     });
 
-    await expect(call).rejects.toMatchObject({ code: 'network_error' });
+    await expect(unreachable).rejects.toMatchObject({ code: 'network_error' });
+  });
+});
+
+describe('call', () => {
+  it('returns the result of the operation as it is, including a failure', async () => {
+    const response = new Response(null, { status: 204 });
+    await expect(call(async () => ({ response }))).resolves.toEqual({ response });
+  });
+
+  it('throws a network error when the call never reached the server', async () => {
+    const unreachable = call(async () => {
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(unreachable).rejects.toMatchObject({ code: 'network_error' });
   });
 });

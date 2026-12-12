@@ -1,6 +1,6 @@
 import type { ApiClient } from '../../api/client';
-import { request } from '../../api/client';
-import { asApiError, toApiError } from '../../api/problem';
+import { call, request } from '../../api/client';
+import { toApiError } from '../../api/problem';
 import type { components } from '../../api/schema';
 
 export type Credentials = components['schemas']['LoginRequest'];
@@ -27,12 +27,7 @@ export function fetchProfile(client: ApiClient): Promise<Profile> {
  * gone, so there is nothing left to end. Any other failure is reported and the session stays.
  */
 export async function signOut(client: ApiClient): Promise<void> {
-  let result: { error?: unknown; response: Response };
-  try {
-    result = await client.auth.POST('/api/v1/auth/logout');
-  } catch (error) {
-    throw asApiError(error);
-  }
+  const result = await call(() => client.auth.POST('/api/v1/auth/logout'));
   if (!result.response.ok && result.response.status !== 401) {
     throw toApiError(result.response, result.error);
   }

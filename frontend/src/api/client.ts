@@ -54,14 +54,21 @@ export interface ApiResult<T> {
   response: Response;
 }
 
-/** Runs an API call and returns its body, or throws the `ApiError` for the failure. */
-export async function request<T>(operation: () => Promise<ApiResult<T>>): Promise<T> {
-  let result: ApiResult<T>;
+/** Runs an API call and returns its result, or throws a network `ApiError` when it never reached the server. */
+export async function call<T>(operation: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
   try {
-    result = await operation();
+    return await operation();
   } catch (error) {
     throw asApiError(error);
   }
+}
+
+/**
+ * Runs an API call that answers with a body and returns it, or throws the `ApiError` for the
+ * failure. Any 2xx status is a success, whatever status the OpenAPI document names.
+ */
+export async function request<T>(operation: () => Promise<ApiResult<T>>): Promise<T> {
+  const result = await call(operation);
   if (!result.response.ok || result.data === undefined) {
     throw toApiError(result.response, result.error);
   }

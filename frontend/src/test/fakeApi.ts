@@ -70,9 +70,9 @@ function problem(status: number, code: string, detail: string, path: string, err
   );
 }
 
-function json(body: unknown): Response {
+function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { 'Content-Type': 'application/json', 'X-Request-Id': REQUEST_ID },
   });
 }
@@ -118,7 +118,7 @@ export function createFakeApi(seed: readonly SeedUser[] = []): FakeApi {
     });
   }
 
-  function profile(user: StoredUser): Response {
+  function profile(user: StoredUser, status = 200): Response {
     return json({
       id: user.id,
       email: user.email,
@@ -126,7 +126,7 @@ export function createFakeApi(seed: readonly SeedUser[] = []): FakeApi {
       status: 'ACTIVE',
       createdAt: user.createdAt,
       quota: QUOTA,
-    });
+    }, status);
   }
 
   function register(body: Record<string, unknown>, path: string): Response {
@@ -148,7 +148,7 @@ export function createFakeApi(seed: readonly SeedUser[] = []): FakeApi {
     if (users.has(email)) {
       return problem(409, 'auth.email_taken', 'An account with this email already exists.', path);
     }
-    return profile(store({ email, password, displayName }));
+    return profile(store({ email, password, displayName }), 201);
   }
 
   function login(body: Record<string, unknown>, path: string): Response {
@@ -200,7 +200,7 @@ export function createFakeApi(seed: readonly SeedUser[] = []): FakeApi {
     }
     if (method === 'POST' && path === '/api/v1/auth/logout') {
       refreshOwner = null;
-      return new Response(null, { status: 200, headers: { 'X-Request-Id': REQUEST_ID } });
+      return new Response(null, { status: 204, headers: { 'X-Request-Id': REQUEST_ID } });
     }
     if (method === 'GET' && path === '/api/v1/me') {
       return me(authorization, path);
