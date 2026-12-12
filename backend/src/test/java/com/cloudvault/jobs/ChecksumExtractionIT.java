@@ -94,7 +94,7 @@ class ChecksumExtractionIT extends AbstractStorageIntegrationTest {
   }
 
   @Test
-  void aVersionWhoseObjectIsGoneIsSkippedAndLookedAtAgainLater() {
+  void aVersionWhoseObjectIsGoneIsSkippedAndLookedAtAgainLater() throws Exception {
     TestUser user = registerAndLogin("missing@example.com");
     UUID fileId = insertFile(user.id(), null, "missing.bin");
     UUID versionId = insertVersion(fileId, 1, ObjectKeys.random(), 10, null);
