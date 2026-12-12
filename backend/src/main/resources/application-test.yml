@@ -64,3 +64,6 @@ cloudvault:
   retention:
     # The purge sweep is invoked directly by the tests that need it.
     sweep-interval: 1h
+  jobs:
+    # No background loop in tests: the job tests enqueue work and run the worker themselves.
+    enabled: false

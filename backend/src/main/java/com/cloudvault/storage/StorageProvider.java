@@ -31,6 +31,15 @@ public interface StorageProvider {
   /** Deletes an object. Deleting a key that does not exist is not an error. */
   void delete(String key);
 
+  /**
+   * Every object in the bucket, for reconciliation. The whole listing is held in memory; this is
+   * a maintenance call, not a request-path one.
+   */
+  List<StoredObjectInfo> listObjects();
+
+  /** Every multipart upload that has been started and neither completed nor aborted. */
+  List<MultipartUploadInfo> listMultipartUploads();
+
   /** Starts a multipart upload and returns the storage-side upload id. */
   String createMultipartUpload(String key, String contentType);
 

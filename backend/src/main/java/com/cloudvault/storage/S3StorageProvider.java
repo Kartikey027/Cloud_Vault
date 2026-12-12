@@ -29,8 +29,13 @@ import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
+import software.amazon.awssdk.services.s3.model.ListMultipartUploadsResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsRequest;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
+import software.amazon.awssdk.services.s3.model.MultipartUpload;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
@@ -38,6 +43,7 @@ import software.amazon.awssdk.services.s3.model.Part;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
 import software.amazon.awssdk.services.s3.model.UploadPartResponse;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -145,6 +151,58 @@ public class S3StorageProvider implements StorageProvider {
     } catch (SdkException exception) {
       throw unavailable("delete an object", exception);
     }
+  }
+
+  @Override
+  public List<StoredObjectInfo> listObjects() {
+    List<StoredObjectInfo> objects = new ArrayList<>();
+    String token = null;
+    try {
+      do {
+        ListObjectsV2Request.Builder request = ListObjectsV2Request.builder().bucket(bucket);
+        if (token != null) {
+          request.continuationToken(token);
+        }
+        ListObjectsV2Response response = client.listObjectsV2(request.build());
+        for (S3Object object : response.contents()) {
+          objects.add(new StoredObjectInfo(object.key(), object.size(), object.lastModified()));
+        }
+        token = Boolean.TRUE.equals(response.isTruncated()) ? response.nextContinuationToken() : null;
+      } while (token != null);
+    } catch (SdkException exception) {
+      throw unavailable("list objects", exception);
+    }
+    return List.copyOf(objects);
+  }
+
+  @Override
+  public List<MultipartUploadInfo> listMultipartUploads() {
+    List<MultipartUploadInfo> uploads = new ArrayList<>();
+    String keyMarker = null;
+    String uploadIdMarker = null;
+    try {
+      do {
+        ListMultipartUploadsRequest.Builder request =
+            ListMultipartUploadsRequest.builder().bucket(bucket);
+        if (keyMarker != null) {
+          request.keyMarker(keyMarker).uploadIdMarker(uploadIdMarker);
+        }
+        ListMultipartUploadsResponse response = client.listMultipartUploads(request.build());
+        for (MultipartUpload upload : response.uploads()) {
+          uploads.add(new MultipartUploadInfo(upload.key(), upload.uploadId(), upload.initiated()));
+        }
+        if (Boolean.TRUE.equals(response.isTruncated())) {
+          keyMarker = response.nextKeyMarker();
+          uploadIdMarker = response.nextUploadIdMarker();
+        } else {
+          keyMarker = null;
+          uploadIdMarker = null;
+        }
+      } while (keyMarker != null);
+    } catch (SdkException exception) {
+      throw unavailable("list multipart uploads", exception);
+    }
+    return List.copyOf(uploads);
   }
 
   @Override

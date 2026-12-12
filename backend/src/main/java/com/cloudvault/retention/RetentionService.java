@@ -71,6 +71,15 @@ public class RetentionService {
 
   /** Purges everything whose retention window has ended; returns the number of items removed. */
   public int purgeExpired() {
+    return purgeExpired(() -> {});
+  }
+
+  /**
+   * The same sweep with something to run before each item, for a job that has to renew its lease
+   * while it works. That callback runs outside the per-item error handling: a lease that is lost
+   * ends the sweep instead of counting as an item that failed.
+   */
+  public int purgeExpired(Runnable betweenItems) {
     Instant cutoff = clock.instant().minus(properties.retention().trashTtl());
     int batchSize = properties.retention().batchSize();
     List<PurgeCandidate> candidates = new ArrayList<>();
@@ -79,6 +88,7 @@ public class RetentionService {
 
     int purged = 0;
     for (PurgeCandidate candidate : candidates) {
+      betweenItems.run();
       try {
         if (purge(candidate, cutoff)) {
           purged++;

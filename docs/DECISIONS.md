@@ -16,6 +16,7 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-008 | Redis is disposable: generation-keyed listing cache, fail-open rate limiting | Accepted | 2026-12-06 |
 | ADR-009 | Share policy: read-only shares, hashed link tokens, live authorization | Accepted | 2026-12-06 |
 | ADR-010 | Versions, recycle bin and what counts toward quota | Accepted | 2026-12-06 |
+| ADR-011 | Durable background jobs: a PostgreSQL queue with leases and a fencing token | Accepted | 2026-12-06 |
 
 ### Decisions still open (record when the phase starts)
 
@@ -24,7 +25,6 @@ behaviour (ADR-008), share policy (ADR-009) and the recycle-bin window (ADR-010)
 
 | Topic | Needed by | Prompt |
 |---|---|---|
-| Orphan objects after a purge: grace period and reconciliation | Phase 9 | ADR-010 commits the rows first and deletes objects best effort |
 | An `EDIT` share level: a recipient uploads a version | undecided | ADR-010 keeps shares read-only |
 
 ---
@@ -651,3 +651,108 @@ share that was revoked or has expired stays dead. Purging the item deletes its s
 - Purge leaves `FILE_PURGED` / `FOLDER_PURGED` audit events. A session that was still live when
   its target was purged stays in the table as an expired session without a target, so its
   `UPLOAD_EXPIRED` event and its state still make sense together.
+
+## ADR-011 — Durable background jobs: a PostgreSQL queue with leases and a fencing token
+
+**Status:** Accepted (2026-12-06, Phase 9)
+
+### Context
+
+PROJECT_SPEC §8 describes background work without a broker: a `BackgroundJob` table with
+READY/RUNNING/RETRY/FAILED/DONE states, rows claimed in short transactions with
+`SELECT … FOR UPDATE SKIP LOCKED`, a `lease_until`, attempts, a heartbeat for long jobs, backoff on
+failure, terminal failures, and "Redis may provide fast wake-up hints or short lease, but periodic
+DB polling prevents lost work". It lists the jobs: multipart cleanup, orphan reconciliation,
+checksum/metadata extraction, quota repair, deleted-object purge, audit aggregation. §12 makes
+"lease expiry, retry, duplicate execution, process restart tests" the quality gate for workers.
+
+Phase 8 left two things behind on purpose. The purge sweep is an in-process scheduled task, and a
+purge deletes objects best effort after the rows are gone, so an object can survive as an orphan.
+The upload sweeper has the same shape. ADR-008 made Redis disposable, and ARCHITECTURE §9
+sketched, before this phase existed, that a job would live in PostgreSQL with a short lease in
+Redis (`cv:job:{jobId}:lease`).
+
+### Decision
+
+**The queue**
+
+- `background_jobs` (`V7`): `id`, `type`, `state` (`READY`, `RUNNING`, `RETRY`, `DONE`, `FAILED`),
+  `dedupe_key`, `attempts`, `max_attempts`, `next_run_at`, `lease_token`, `lease_until`,
+  `heartbeat_at`, `last_error`, `created_at`, `updated_at`, `finished_at`. A CHECK constraint lists
+  the job types.
+- A job is claimed by one statement: `UPDATE … SET state = 'RUNNING', lease_token = ?,
+  lease_until = ?, attempts = attempts + 1 WHERE id IN (SELECT id … WHERE (state IN ('READY',
+  'RETRY') AND next_run_at <= now) OR (state = 'RUNNING' AND lease_until <= now) ORDER BY
+  next_run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING …`. The claim is its own short
+  transaction; the handler runs outside any transaction.
+- The lease is a time **and a fencing token**. `lease_token` is a fresh random value on every
+  claim. Complete, retry, fail and heartbeat are `UPDATE … WHERE id = ? AND state = 'RUNNING' AND
+  lease_token = ?`; a worker whose job was taken over updates nothing and gets a
+  `LeaseLostException`. A lease that has merely expired without being taken over does not stop its
+  owner from finishing — the work was done.
+- Failure: `next_run_at = now + min(retry-max, retry-base × 2^(attempt − 1))`, state `RETRY`, until
+  `attempts >= max_attempts`, then `FAILED`. A `RUNNING` job whose lease expired and whose attempts
+  are exhausted is failed by the reaper instead of being handed out again, so a job that keeps
+  killing its worker cannot loop forever.
+- Dedupe: a partial unique index allows one unfinished job per `dedupe_key`. Periodic jobs use
+  their type as the key and are enqueued with `ON CONFLICT DO NOTHING`.
+- No payload: the type is the unit of work and every handler scans a bounded batch of rows, so
+  there is nothing to carry. A handler that has to act on one entity would add a payload column in
+  its own migration.
+- Handlers are idempotent by contract, because side effects cannot be fenced: deleting an object
+  twice, recomputing a counter and re-reading a checksum are all no-ops the second time. A handler
+  that loses its lease stops at its next heartbeat.
+- Redis is not part of the queue: no lease and no wake-up hint. The worker polls every
+  `poll-interval` (1 s). The remark in ARCHITECTURE §9 about `cv:job:{jobId}:lease` is superseded.
+
+**The work**
+
+- The scheduled tasks that called the upload sweeper and the purge sweep now enqueue
+  `UPLOAD_CLEANUP` and `TRASH_PURGE`. The two services are unchanged, so an interrupted run is
+  retried and several instances can run it.
+- `ORPHAN_RECONCILE` deletes objects that no `file_versions` row and no ACTIVE or FINALIZING upload
+  session refers to. `UPLOAD_CLEANUP` additionally aborts multipart uploads that no live session
+  refers to. Both skip anything younger than `orphan-grace` (25 h by default, longer than a session
+  lives) and any key that is not `objects/<uuid>`. The grace period is what covers the moment in
+  which a multipart upload exists but the session has not been given its storage id yet.
+- `CHECKSUM_EXTRACT` computes the SHA-256 and detects the content type of the versions whose client
+  declared no checksum, by streaming the object. The result goes to `file_version_metadata`, not to
+  `file_versions`: a version row is immutable (ADR-010).
+- `QUOTA_REPAIR` recomputes `used_bytes` and `reserved_bytes` from the rows, one account at a time
+  with the account row locked, and writes `QUOTA_REPAIRED` when it corrects something.
+- `AUDIT_AGGREGATE` recomputes per-day, per-action counts for the last two UTC days into
+  `audit_daily_rollups`.
+- An item that fails inside a handler does not stop the others. The job fails at the end if any
+  item failed, so the failure is visible in the job row and retried.
+- One worker thread per instance runs one job at a time and loops until nothing is due; scale by
+  adding instances.
+
+### Alternatives considered
+
+- **A Redis lease with a fencing token**, as sketched in ARCHITECTURE §9 during Phase 6. Redis is
+  disposable (ADR-008): a lease that can vanish is not a correctness mechanism. The lease belongs
+  in the same row as the job, where claim and lease are one atomic statement.
+- **Redis pub/sub or a key as a wake-up hint.** It would cut the latency of a poll from one second
+  to almost nothing. Background work does not need that, and it would add a listener whose failure
+  has to be handled; polling is the fallback in any case.
+- **A payload per job and one job per entity**, for example one `CHECKSUM_EXTRACT` per version
+  enqueued in the upload transaction. Nothing can be lost and nothing has to be scanned, but it
+  couples the upload pipeline to the queue and writes a row per upload; a batch scan is one job per
+  interval whatever the backlog.
+- **Holding the `FOR UPDATE SKIP LOCKED` transaction open while the handler runs.** It holds a
+  connection and row locks for the length of the job, which is what the lease exists to avoid.
+- **Accepting a late completion from a stale worker**, or marking a job DONE before running it.
+  Both let two workers write the same result; the fencing token makes the loser a no-op.
+- **A thread pool per instance.** Not needed at this scale: a job that runs long is rare and
+  bounded by its batch size.
+
+### Consequences
+
+- A crashed worker holds its job for at most the lease (2 min by default), and each crash costs an
+  attempt, so a job that kills every worker ends `FAILED` after `max-attempts`.
+- Reconciliation reads the whole object list and the whole set of referenced keys into memory.
+  That is fine at the current scale and is a Phase 13 load-test item.
+- `TRASH_PURGE` and `UPLOAD_CLEANUP` run through the queue, so a failure is retried with backoff and
+  every run leaves a row that says what happened.
+- An orphaned object is reclaimed after `orphan-grace` plus `reconcile-interval`, not at once.
+- The job table grows with periodic jobs; finished rows are pruned after `finished-ttl`.

@@ -154,3 +154,25 @@ cloudvault:
     trash-ttl: ${CLOUDVAULT_RETENTION_TRASH_TTL:30d}
     sweep-interval: ${CLOUDVAULT_RETENTION_SWEEP_INTERVAL:1h}
     batch-size: ${CLOUDVAULT_RETENTION_BATCH_SIZE:200}
+  jobs:
+    # Periodic work is enqueued and a worker polls the queue; see docs/ARCHITECTURE.md section 12.
+    enabled: ${CLOUDVAULT_JOBS_ENABLED:true}
+    poll-interval: ${CLOUDVAULT_JOBS_POLL_INTERVAL:1s}
+    # How long a claim is good for without a heartbeat. A crashed worker's job is retried after it.
+    lease: ${CLOUDVAULT_JOBS_LEASE:2m}
+    max-attempts: ${CLOUDVAULT_JOBS_MAX_ATTEMPTS:5}
+    # A failed job comes back after retry-base, then twice as long each time, never later than retry-max.
+    retry-base: ${CLOUDVAULT_JOBS_RETRY_BASE:5s}
+    retry-max: ${CLOUDVAULT_JOBS_RETRY_MAX:5m}
+    # Finished jobs are kept this long so a run can be looked at, then deleted.
+    finished-ttl: ${CLOUDVAULT_JOBS_FINISHED_TTL:7d}
+    # Objects and multipart uploads younger than this are never reclaimed, whatever the rows say.
+    # Keep it longer than an upload session lives.
+    orphan-grace: ${CLOUDVAULT_JOBS_ORPHAN_GRACE:25h}
+    reconcile-interval: ${CLOUDVAULT_JOBS_RECONCILE_INTERVAL:1h}
+    extract-interval: ${CLOUDVAULT_JOBS_EXTRACT_INTERVAL:10m}
+    quota-repair-interval: ${CLOUDVAULT_JOBS_QUOTA_REPAIR_INTERVAL:1h}
+    audit-rollup-interval: ${CLOUDVAULT_JOBS_AUDIT_ROLLUP_INTERVAL:1h}
+    prune-interval: ${CLOUDVAULT_JOBS_PRUNE_INTERVAL:1h}
+    # Rows a handler looks at per run: versions to measure, accounts to check.
+    batch-size: ${CLOUDVAULT_JOBS_BATCH_SIZE:200}

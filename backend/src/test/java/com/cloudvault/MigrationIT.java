@@ -23,7 +23,7 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThat(rows).isNotEmpty();
     assertThat(rows).allSatisfy(row -> assertThat(row.get("success")).isEqualTo(Boolean.TRUE));
     assertThat(rows).extracting(row -> String.valueOf(row.get("version")))
-        .containsExactly("1", "2", "3", "4", "5", "6");
+        .containsExactly("1", "2", "3", "4", "5", "6", "7");
   }
 
   @Test
@@ -42,7 +42,8 @@ class MigrationIT extends AbstractIntegrationTest {
 
     assertThat(tables).contains(
         "users", "quota_accounts", "auth_sessions", "audit_events", "folders", "files",
-        "file_versions", "upload_sessions", "upload_parts", "shares");
+        "file_versions", "upload_sessions", "upload_parts", "shares", "background_jobs",
+        "file_version_metadata", "audit_daily_rollups");
   }
 
   @Test
@@ -190,6 +191,69 @@ class MigrationIT extends AbstractIntegrationTest {
     assertThatThrownBy(() -> insertShareRow(
         UUID.randomUUID(), "FOLDER", resourceId, ownerId, null, "not-a-hash", "DOWNLOAD", null))
         .isInstanceOf(DataIntegrityViolationException.class);
+  }
+
+  @Test
+  void jobConstraintsAreEnforced() {
+    UUID id = UUID.randomUUID();
+    insertJob(id, "TRASH_PURGE", "trash-purge");
+
+    // The type and the state are closed sets.
+    assertThatThrownBy(() -> insertJob(UUID.randomUUID(), "SEND_EMAIL", null))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE background_jobs SET state = 'SLEEPING' WHERE id = ?", id))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    // A running job has to carry its lease.
+    assertThatThrownBy(() -> jdbc.update(
+        "UPDATE background_jobs SET state = 'RUNNING' WHERE id = ?", id))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    // One unfinished job per dedupe key; a finished one does not block the next.
+    assertThatThrownBy(() -> insertJob(UUID.randomUUID(), "TRASH_PURGE", "trash-purge"))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    jdbc.update("UPDATE background_jobs SET state = 'DONE', finished_at = now() WHERE id = ?", id);
+    insertJob(UUID.randomUUID(), "TRASH_PURGE", "trash-purge");
+    // Without a key there is nothing to collide with.
+    insertJob(UUID.randomUUID(), "TRASH_PURGE", null);
+    insertJob(UUID.randomUUID(), "TRASH_PURGE", null);
+  }
+
+  @Test
+  void versionMetadataIsWrittenOnceAndGoesWithItsVersion() {
+    UUID ownerId = insertUser("metadata@example.com");
+    UUID fileId = insertFileRow(ownerId, "report.txt");
+    UUID versionId = UUID.randomUUID();
+    jdbc.update(
+        "INSERT INTO file_versions (id, file_id, version_number, object_key, size_bytes) "
+            + "VALUES (?, ?, 1, ?, 10)",
+        versionId, fileId, ObjectKeys.random());
+    jdbc.update(
+        "INSERT INTO file_version_metadata (version_id, sha256, detected_content_type) "
+            + "VALUES (?, ?, 'text/plain')",
+        versionId, "a".repeat(64));
+
+    assertThatThrownBy(() -> jdbc.update(
+        "INSERT INTO file_version_metadata (version_id, sha256, detected_content_type) "
+            + "VALUES (?, ?, 'text/plain')",
+        versionId, "b".repeat(64)))
+        .isInstanceOf(DataIntegrityViolationException.class);
+    assertThatThrownBy(() -> jdbc.update(
+        "INSERT INTO file_version_metadata (version_id, sha256, detected_content_type) "
+            + "VALUES (?, ?, 'text/plain')",
+        versionId, "not-a-hash"))
+        .isInstanceOf(DataIntegrityViolationException.class);
+
+    jdbc.update("DELETE FROM file_versions WHERE id = ?", versionId);
+    assertThat(jdbc.queryForObject(
+        "SELECT count(*) FROM file_version_metadata WHERE version_id = ?", Integer.class, versionId))
+        .isZero();
+  }
+
+  private void insertJob(UUID id, String type, String dedupeKey) {
+    jdbc.update(
+        "INSERT INTO background_jobs (id, type, dedupe_key, next_run_at) VALUES (?, ?, ?, now())",
+        id, type, dedupeKey);
   }
 
   private void insertShareRow(
