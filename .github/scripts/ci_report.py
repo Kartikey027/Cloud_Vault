@@ -86,6 +86,40 @@ def collect_tests(reports_dir: str) -> tuple[dict[str, int], list[dict[str, str]
     return totals, failures
 
 
+def read_json(path: str) -> object | None:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def openapi_section(reports_dir: str) -> str:
+    """The exported OpenAPI document, when it is not what is committed.
+
+    The frontend generates its typed client from openapi/cloudvault-v1.json, so a stale copy is
+    contract drift. The document is attached to the check run in full, so that it can be committed
+    without downloading the build artifact.
+    """
+    exported = read_json(os.path.join(reports_dir, "openapi.json"))
+    if exported is None:
+        return ""
+    committed = read_json(
+        os.path.join(reports_dir, "..", "..", "openapi", "cloudvault-v1.json")
+    )
+    if committed == exported:
+        return ""
+    document = json.dumps(exported, separators=(",", ":"), ensure_ascii=False)
+    return (
+        "## OpenAPI document\n\n"
+        "`openapi/cloudvault-v1.json` is not what this build serves. Replace it with the document "
+        "below (minified to fit; any formatting will do) and run `npm run gen:api` in `frontend/`.\n\n"
+        f"<details><summary>openapi.json ({len(document)} characters)</summary>\n\n"
+        f"```json\n{document}\n```\n\n"
+        "</details>\n"
+    )
+
+
 def maven_error_lines(log: str) -> list[str]:
     seen: set[str] = set()
     lines: list[str] = []
@@ -164,7 +198,11 @@ def truncate(text: str, limit: int) -> str:
 
 
 def build_report(
-    exit_code: int, totals: dict[str, int], failures: list[dict[str, str]], log: str
+    exit_code: int,
+    totals: dict[str, int],
+    failures: list[dict[str, str]],
+    log: str,
+    openapi: str = "",
 ) -> tuple[str, str, str]:
     passed = exit_code == 0
     title = "Build and tests passed" if passed else f"Build failed (exit code {exit_code})"
@@ -204,7 +242,11 @@ def build_report(
     if passed and not failures:
         parts.append("All tests passed; there are no failures to report.\n")
 
-    return title, truncate(summary, MAX_SUMMARY), truncate("\n".join(parts), MAX_TEXT)
+    text = "\n".join(parts)
+    if openapi:
+        # The document is the part that has to arrive complete, so the rest gives way to it.
+        text = truncate(text, max(MAX_TEXT - len(openapi), 0)) + openapi
+    return title, truncate(summary, MAX_SUMMARY), truncate(text, MAX_TEXT)
 
 
 def publish(
@@ -255,7 +297,9 @@ def main() -> int:
 
     log = read_log(args.log)
     totals, failures = collect_tests(args.reports)
-    title, summary, text = build_report(exit_code, totals, failures, log)
+    title, summary, text = build_report(
+        exit_code, totals, failures, log, openapi_section(args.reports)
+    )
     print(summary)
 
     repo = os.environ.get("GITHUB_REPOSITORY")
