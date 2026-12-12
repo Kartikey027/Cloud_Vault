@@ -60,13 +60,12 @@ class OpenApiConfigTest {
   void aNullablePropertyAcceptsNull() {
     OpenAPI openApi = document();
     OpenApiConfig.describeResponses(openApi);
-    Map<String, Schema> schemas = openApi.getComponents().getSchemas();
 
-    assertThat(schemas.get("MeResponse").getProperties().get("displayName").getTypes())
+    assertThat(property(openApi, "MeResponse", "displayName").getTypes())
         .containsExactlyInAnyOrder("string", "null");
-    assertThat(schemas.get("FolderDto").getProperties().get("parentId").getTypes())
+    assertThat(property(openApi, "FolderDto", "parentId").getTypes())
         .containsExactlyInAnyOrder("string", "null");
-    assertThat(schemas.get("MeResponse").getProperties().get("id").getTypes())
+    assertThat(property(openApi, "MeResponse", "id").getTypes())
         .containsExactly("string");
   }
 
@@ -74,13 +73,14 @@ class OpenApiConfigTest {
   void aNullableReferenceGetsANullBranchBesideIt() {
     OpenAPI openApi = document();
     OpenApiConfig.describeResponses(openApi);
-    Map<String, Schema> schemas = openApi.getComponents().getSchemas();
 
-    Schema<?> folder = schemas.get("DriveItemDto").getProperties().get("folder");
+    Schema<?> folder = property(openApi, "DriveItemDto", "folder");
     assertThat(folder.get$ref()).isNull();
     assertThat(folder.getAnyOf()).hasSize(2);
-    assertThat(folder.getAnyOf().get(0).get$ref()).isEqualTo(REF + "FolderDto");
-    assertThat(folder.getAnyOf().get(1).getTypes()).containsExactly("null");
+    Schema<?> reference = folder.getAnyOf().get(0);
+    Schema<?> nullBranch = folder.getAnyOf().get(1);
+    assertThat(reference.get$ref()).isEqualTo(REF + "FolderDto");
+    assertThat(nullBranch.getTypes()).containsExactly("null");
   }
 
   @Test
@@ -99,10 +99,10 @@ class OpenApiConfigTest {
 
     Schema<?> problem = openApi.getComponents().getSchemas().get(OpenApiConfig.PROBLEM_SCHEMA);
     assertThat(problem.getRequired())
-        .containsExactlyInAnyOrder("type", "title", "status", "detail", "code", "timestamp");
-    assertThat(problem.getProperties()).containsKeys("instance", "requestId", "errors");
-    assertThat(problem.getProperties().get("errors").getItems().getRequired())
-        .containsExactly("field", "message");
+        .containsExactlyInAnyOrder(
+            "type", "title", "status", "detail", "instance", "code", "requestId", "timestamp");
+    Schema<?> errors = problem.getProperties().get("errors");
+    assertThat(errors.getItems().getRequired()).containsExactly("field", "message");
   }
 
   @Test
@@ -115,6 +115,11 @@ class OpenApiConfigTest {
 
     assertThat(openApi.getPaths().get("/api/v1/me").getGet().getResponses().get("default")
         .getDescription()).isEqualTo("Already documented.");
+  }
+
+  private static Schema<?> property(OpenAPI openApi, String schemaName, String propertyName) {
+    Schema<?> schema = openApi.getComponents().getSchemas().get(schemaName);
+    return schema.getProperties().get(propertyName);
   }
 
   // ---- Fixture --------------------------------------------------------------------------------

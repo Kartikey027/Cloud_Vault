@@ -240,7 +240,8 @@ public class OpenApiConfig {
         "requestId", described(typed("string", null), "The value of the X-Request-Id header."),
         "timestamp", described(typed("string", "date-time"), "When the problem was created, in UTC."),
         "errors", errors));
-    problem.setRequired(List.of("type", "title", "status", "detail", "code", "timestamp"));
+    problem.setRequired(
+        List.of("type", "title", "status", "detail", "instance", "code", "requestId", "timestamp"));
     return problem;
   }
 
