@@ -5,9 +5,9 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–8 are complete (constitution, backend foundation, identity and security,
+> **Status:** Phases 0–9 are complete (constitution, backend foundation, identity and security,
 > drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
-> versions and recycle bin). See
+> versions and recycle bin, durable background jobs). See
 > [`docs/STATUS.md`](docs/STATUS.md) for the
 > current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
@@ -24,7 +24,8 @@ source of truth. Kafka is deliberately excluded.
 | Listing cache, rate limiting and upload coordination hints on Redis | Done (Phase 6) |
 | User shares and link shares, live permission checks, audited sharing actions | Done (Phase 7) |
 | File versions with history and restore, recycle bin with retention and purge | Done (Phase 8) |
-| Background workers, frontend, deployment | Not started (Phases 9–14) |
+| Durable background jobs: PostgreSQL queue with leases and retries, cleanup, orphan reconciliation, checksum extraction, quota repair, audit rollups | Done (Phase 9) |
+| Frontend, deployment | Not started (Phases 10–14) |
 
 ## Repository layout
 
@@ -32,7 +33,7 @@ source of truth. Kafka is deliberately excluded.
 .
 ├── backend/                      Spring Boot modular monolith (Java 21)
 │   ├── src/main/java/com/cloudvault/
-│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V6)
+│   ├── src/main/resources/db/migration/   Flyway migrations (V1–V7)
 │   └── src/test/java/                      Unit tests (*Test) and integration tests (*IT)
 ├── frontend/                     React + TypeScript SPA (Phase 10)
 ├── infra/
@@ -125,7 +126,7 @@ The same matrix runs in CI on every push.
 Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
 clear message rather than failing.
 
-## Implemented API (Phases 1–8)
+## Implemented API (Phases 1–9)
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -183,10 +184,17 @@ Every upload writes an immutable version. Sending `fileId` when creating an uplo
 version to a file that already exists; `GET /files/{id}/versions` lists the history and
 `POST /files/{id}/versions/{versionId}/restore` makes an earlier version current again without
 copying anything. Deleting an item moves it to the recycle bin, where it stays restorable for
-`CLOUDVAULT_RETENTION_TRASH_TTL` (30 days by default) before a scheduled sweep purges it. Quota
-counts every stored version, the bin included, so deleting does not free space. The details are in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §11 and
+`CLOUDVAULT_RETENTION_TRASH_TTL` (30 days by default) before the `TRASH_PURGE` background job
+purges it. Quota counts every stored version, the bin included, so deleting does not free space.
+The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §11 and
 [ADR-010](docs/DECISIONS.md#adr-010--versions-recycle-bin-and-what-counts-toward-quota).
+
+Phase 9 adds no endpoints. Periodic work — upload cleanup, the recycle-bin purge, orphan
+reconciliation, checksum and content-type extraction, quota repair and audit aggregation — is
+announced in a PostgreSQL job queue and run by a worker in the backend process. A job is claimed
+once with a lease and a fencing token, retried with backoff, and re-run if the process died while
+it was running. The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §12 and
+[ADR-011](docs/DECISIONS.md#adr-011--durable-background-jobs-a-postgresql-queue-with-leases-and-a-fencing-token).
 
 ## Configuration
 
@@ -213,10 +221,17 @@ counts every stored version, the bin included, so deleting does not free space. 
 | `CLOUDVAULT_UPLOAD_SESSION_TTL` | `24h` | How long an unfinished upload holds its reservation |
 | `CLOUDVAULT_UPLOAD_MAX_ACTIVE` | `10` | Concurrent unfinished uploads per user |
 | `CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL` | `15m` | Lifetime of a part-upload URL |
-| `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often abandoned uploads are expired |
+| `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often the upload-cleanup job is announced |
 | `CLOUDVAULT_RETENTION_TRASH_TTL` | `30d` | How long a deleted item stays restorable before it is purged |
-| `CLOUDVAULT_RETENTION_SWEEP_INTERVAL` | `1h` | How often the recycle-bin sweep runs |
+| `CLOUDVAULT_RETENTION_SWEEP_INTERVAL` | `1h` | How often the recycle-bin purge job is announced |
 | `CLOUDVAULT_RETENTION_BATCH_SIZE` | `200` | Items the sweep looks at per kind and per run |
+| `CLOUDVAULT_JOBS_ENABLED` | `true` | Run the background worker and announce periodic jobs |
+| `CLOUDVAULT_JOBS_POLL_INTERVAL` | `1s` | How often the worker looks for due jobs |
+| `CLOUDVAULT_JOBS_LEASE` | `2m` | How long a claim is good for without a heartbeat |
+| `CLOUDVAULT_JOBS_MAX_ATTEMPTS` | `5` | Attempts before a job fails for good |
+| `CLOUDVAULT_JOBS_RETRY_BASE` / `CLOUDVAULT_JOBS_RETRY_MAX` | `5s` / `5m` | Backoff after a failed run, doubled per attempt |
+| `CLOUDVAULT_JOBS_ORPHAN_GRACE` | `25h` | Objects and multipart uploads younger than this are never reclaimed |
+| `CLOUDVAULT_JOBS_FINISHED_TTL` | `7d` | How long finished jobs are kept |
 | `CLOUDVAULT_SHARE_DEFAULT_LINK_TTL` | `7d` | Lifetime of a link share when the client does not choose one |
 | `CLOUDVAULT_SHARE_MAX_TTL` | `365d` | Longest expiry any share may request |
 | `CLOUDVAULT_RATE_LIMIT_SHARE_LINK` / `CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW` | `120` / `1m` | Anonymous calls to the public link endpoints, by remote address |
