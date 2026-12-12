@@ -696,6 +696,7 @@ turns its scheduling off.
 |---|---|---|
 | Unit tests (`*Test`) | JUnit 5, AssertJ, plain objects | Surefire |
 | Integration tests (`*IT`) | `@SpringBootTest` + `MockMvc` + real PostgreSQL | Failsafe |
+| Frontend tests (`*.test.ts(x)`) | Vitest, Testing Library, user-event, jsdom | `npm run test` |
 
 - Integration tests never use an in-memory database substitute; the SQL relies on PostgreSQL
   features (recursive CTEs, advisory locks, trigram indexes, partial unique indexes).
@@ -746,6 +747,13 @@ turns its scheduling off.
   3 per context (`spring.datasource.hikari.maximum-pool-size`) and the container is started with
   `max_connections=200`, so the suite cannot exhaust the server's connections.
 
+- The frontend tests replace the network, not the client: `src/test/fakeApi.ts` implements the
+  authentication endpoints in memory (register, sign-in, refresh with a rotating cookie, sign-out,
+  `/api/v1/me`, problem documents with the real status codes) and the real API client, session
+  handling, router and pages run against it. The client tests cover the token being attached, one
+  refresh for a burst of rejected requests, the retry keeping the body, the cross-tab lock, and
+  the session ending when the cookie is rejected. Browser end-to-end tests belong to Phase 11.
+
 ## 17. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
@@ -755,10 +763,88 @@ turns its scheduling off.
 - The outcome is published as a check run (`backend-test-report (<mode>)`) containing test totals,
   failing tests, the application-side error records behind any `500`, and Maven error lines;
   Surefire/Failsafe reports are also uploaded as artifacts.
+- A `Frontend` job runs on Node 22: `npm ci`, then `check:api` (the generated client types match
+  `openapi/cloudvault-v1.json`), `lint`, `typecheck`, `test` and `build`.
+- `OpenApiDocumentIT` exports the document the API serves and fails when the committed copy
+  differs; a stale copy is attached to the backend test report.
 
-## 18. What comes next
+## 18. Frontend
+
+The SPA in `frontend/` is a React 19 + TypeScript application built by Vite (ADR-012). It talks
+to the API with a typed client generated from the committed OpenAPI document and keeps the access
+token in memory (ADR-013).
+
+### Structure
+
+```text
+frontend/src/
+  api/              schema.d.ts (generated), client.ts, problem.ts
+  app/              router.tsx, App.tsx, layout/, useDocumentTitle.ts, format.ts
+  components/       TextField, Button, Alert, Spinner, StorageUsage
+  features/auth/    AuthProvider, authContext, authApi, RequireAuth, GuestOnly, SignInPage,
+                    RegisterPage, validation, formErrors, redirect
+  features/drive/   DrivePage
+  pages/            NotFoundPage, RouteErrorPage, ServiceUnavailablePage
+  test/             setup.ts, fakeApi.ts, render.tsx
+  styles/           index.css
+```
+
+### Typed client
+
+- `openapi/cloudvault-v1.json` is the document exported from the running API. `npm run gen:api`
+  generates `src/api/schema.d.ts` from it; CI runs `npm run check:api`.
+- `createApiClient()` returns two `openapi-fetch` clients over those types: `auth` for register,
+  sign-in, refresh and sign-out, and `api` for everything that needs the access token.
+- `request()` returns the body of a call or throws an `ApiError`; `call()` is used for the
+  endpoints that answer with no content. Any 2xx status is a success.
+- An `ApiError` carries the problem document's `code`, message, `requestId` and field errors. A
+  response that is not a problem document, and a request that never reached the server, get a
+  client-side code (`server_unavailable`, `network_error`, …).
+
+### Session
+
+- The access token is a variable in the client. On load `AuthProvider` exchanges the `cv_refresh`
+  cookie for a token and loads `/api/v1/me`; the states are `loading`, `authenticated`,
+  `anonymous` and `unavailable` (the server could not be reached).
+- A `401` on a request that carried a token triggers one refresh — shared by the requests that
+  are waiting and serialised across tabs with a Web Locks lock — and one retry of the request.
+- When the refresh cookie is rejected the session ends: the token is dropped, the TanStack Query
+  cache is cleared and `RequireAuth` sends the user to `/sign-in?redirect=…` with a notice.
+- Sign-out calls `POST /api/v1/auth/logout` first; a failure other than `401` leaves the session
+  in place and shows the error.
+
+### Routes and layout
+
+| Path | Guard | Page |
+|---|---|---|
+| `/` | — | redirects to `/drive` |
+| `/sign-in`, `/register` | `GuestOnly` (signed-in users go to `/drive`) | `SignInPage`, `RegisterPage` in `AuthLayout` |
+| `/drive` | `RequireAuth` | `DrivePage` in `AppLayout` |
+| anything else | — | `NotFoundPage` |
+
+`AppLayout` has the brand, the navigation, the storage meter and the account with sign-out, a skip
+link to `#main` and a `<main>` landmark. A route that fails to render shows `RouteErrorPage`.
+
+### Accessibility
+
+Every field has a label and, when it has a hint or an error, an `aria-describedby`; a rejected
+field is `aria-invalid`. Errors are announced with `role="alert"`, other outcomes through the
+native status region `<output>`. The storage usage is a `<meter>` with `aria-valuetext`. The skip
+link is the first focusable element and moves focus to the `<main>` landmark, which is not in the
+tab order and is the only element whose focus outline is removed; everything else shows a
+`:focus-visible` outline. The spinner is slowed to one rotation every 2.4 s under
+`prefers-reduced-motion`. Each page sets the document title.
+
+### Development
+
+`npm run dev` serves the app on <http://localhost:5173> and proxies `/api` to
+`http://localhost:8080` (`CLOUDVAULT_DEV_API_TARGET`); the backend's `dev` profile allows the
+origin `http://localhost:5173`. `CLOUDVAULT_DEV_ALLOWED_HOSTS` adds hostnames the dev server
+answers to, and `VITE_API_BASE_URL` points a production build at an API on another origin.
+
+## 19. What comes next
 
 | Phase | Adds |
 |---|---|
-| 10–12 | React SPA: foundation, drive and uploads, sharing and versions |
+| 11–12 | Drive and uploads in the SPA, then sharing and versions |
 | 13–14 | Hardening, then deployment, demo data and runbooks |
