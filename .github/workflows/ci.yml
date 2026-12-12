@@ -47,6 +47,17 @@ jobs:
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
+      - name: Upload OpenAPI document
+        # Uploaded even when the build failed, because a stale openapi/cloudvault-v1.json is one
+        # of the reasons it can fail and the export is then the file to commit.
+        if: always() && matrix.test-db == 'testcontainers'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openapi-document
+          path: backend/target/openapi.json
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Publish test report
         if: always()
         env:
