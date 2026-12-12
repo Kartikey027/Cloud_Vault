@@ -40,13 +40,10 @@ class OpenApiDocumentIT extends AbstractIntegrationTest {
     Files.createDirectories(EXPORT.getParent());
     Files.writeString(EXPORT, exported);
 
-    if (!Files.exists(SNAPSHOT)) {
-      // First export: the document has just been created for a developer to commit.
-      Files.createDirectories(SNAPSHOT.getParent());
-      Files.writeString(SNAPSHOT, exported);
-      return;
-    }
-
+    assertThat(SNAPSHOT)
+        .as("openapi/cloudvault-v1.json is missing. Copy backend/target/openapi.json to it and run "
+            + "`npm run gen:api` in frontend/.")
+        .exists();
     assertThat(json.readTree(Files.readString(SNAPSHOT)))
         .as("openapi/cloudvault-v1.json is stale. Copy backend/target/openapi.json over it and run "
             + "`npm run gen:api` in frontend/.")
