@@ -1,6 +1,6 @@
 # CloudVault — Architecture
 
-Living document. Last updated 2026-12-06 (end of Phase 8).
+Living document. Last updated 2026-12-06 (end of Phase 9).
 The product contract lives in [`PROJECT_SPEC.md`](PROJECT_SPEC.md); this file describes how the
 system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.md).
 
@@ -12,7 +12,7 @@ system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.m
  ┌──────────────┐   HTTPS    ┌──────────────────────────────────┐   JDBC    ┌───────────────┐
  │  React SPA   │ ─────────▶ │  Spring Boot modular monolith    │ ────────▶ │  PostgreSQL   │
  │  (Phase 10)  │            │  identity · drive · audit        │           │  source of    │
- │              │ ◀───────── │  (+ upload, sharing, retention)  │ ◀──────── │  truth        │
+ │        │ ◀───────── │  (+ upload, sharing, retention, jobs)  │ ◀──────── │  truth        │
  └──────────────┘   JSON     └──────────────────────────────────┘           └───────────────┘
                                               │                    │
                           presigned URLs      │                    │  cache / rate limit /
@@ -28,7 +28,8 @@ system is actually built. Decisions are recorded in [`DECISIONS.md`](DECISIONS.m
 - **Object storage** holds binary data only, under random opaque keys.
 - **Redis** is disposable coordination state: a listing cache, rate-limit counters and upload
   hints. Nothing in it is authoritative, and no response is incorrect without it.
-- **No Kafka or other broker.** Durable background work uses a PostgreSQL job table (Phase 9).
+- **No Kafka or other broker.** Durable background work uses a PostgreSQL job table and a
+  worker in the same process (§12).
 
 ## 2. Backend module map
 
@@ -44,13 +45,14 @@ com.cloudvault
 ├── cache                        Listing and search pages, cache-aside with per-owner generations
 ├── ratelimit                    Fixed-window rate limiting (one Lua script on Redis)
 ├── sharing                      User and link shares; live permission checks for the drive
-├── retention                    Recycle-bin purge sweep (scheduled)
+├── retention                    Recycle-bin purge sweep (run as the TRASH_PURGE job)
+├── jobs                         Durable background jobs: queue, worker, handlers (§12)
 ├── versions                     Immutable file versions
 ├── quota                        Atomic quota accounting
 └── audit                        Append-only activity events and the activity feed
 ```
 
-Later phases add `jobs` and `admin`.
+Later phases add `admin`.
 Modules depend on `common` and `config`; they do not depend on each other's internals. Cross-module
 interaction goes through services.
 
@@ -201,6 +203,7 @@ development and the integration tests use Adobe S3Mock (`adobe/s3mock:5.2.3`).
 | `put`, `stat`, `open`, `delete` | Single objects; `open` returns a stream |
 | `createMultipartUpload`, `uploadPart`, `listParts`, `completeMultipartUpload`, `abortMultipartUpload` | Multipart uploads |
 | `presignUploadPart`, `presignGet` | Short-lived URLs for one object and one action |
+| `listObjects`, `listMultipartUploads` | Everything in the bucket, for reconciliation (§12) |
 
 Rules:
 
@@ -312,8 +315,9 @@ one chunk on disk.
 | Session past `expires_at` | `410 upload.expired` on access; the reservation is released lazily, or by the sweeper |
 | Process dies between assembly and the metadata commit | Session stays `FINALIZING`; `complete` again, or the sweeper, commits it |
 
-`UploadMaintenanceService` runs every `sweep-interval` (5 min by default). It expires abandoned
-`ACTIVE` sessions and finishes interrupted `FINALIZING` ones, selecting rows with
+`UploadMaintenanceService` runs every `sweep-interval` (5 min by default) as the `UPLOAD_CLEANUP`
+job (§12). It expires abandoned `ACTIVE` sessions and finishes interrupted `FINALIZING` ones,
+selecting rows with
 `FOR UPDATE SKIP LOCKED` so several instances can run it. The database transition commits first;
 discarding the multipart upload in the store afterwards is best effort, because storage garbage
 can be reclaimed later while a held reservation cannot.
@@ -392,8 +396,8 @@ key is gone, and what if Redis is down — and the health endpoint ignores Redis
 - `GET /api/v1/uploads/{id}` adds `lastActivityAt` and `progressBytes` when a hint exists and omits
   them otherwise. The session row and the object store's part list stay authoritative, so a lost
   key costs a hint, never an upload.
-- Phase 9 adds the durable job queue on the same principle: the job lives in PostgreSQL and
-  `cv:job:{jobId}:lease` is a short lease with a fencing token.
+- The job queue follows the same principle, one step further: the row in PostgreSQL is the only
+  record of pending work and Redis is not involved at all (§12).
 
 ### Configuration
 
@@ -536,8 +540,9 @@ purged.
 
 ### Retention sweep
 
-`RetentionService.purgeExpired()` runs every `cloudvault.retention.sweep-interval` (1 h) and removes
-what has been deleted for longer than `cloudvault.retention.trash-ttl` (30 d), at most
+`RetentionService.purgeExpired()` is announced every `cloudvault.retention.sweep-interval` (1 h) as
+the `TRASH_PURGE` job and runs in the worker (§12). It removes what has been deleted for longer
+than `cloudvault.retention.trash-ttl` (30 d), at most
 `cloudvault.retention.batch-size` (200) folders and as many files per run.
 
 1. Candidates are the **roots** of a bin — a deleted folder takes its subtree with it — and are
@@ -550,7 +555,7 @@ what has been deleted for longer than `cloudvault.retention.trash-ttl` (30 d), a
    `FOLDER_PURGED`.
 4. After the commit, best effort: delete the objects of the purged versions and abort the multipart
    uploads of the sessions that were still open. Metadata goes first on purpose — a failed object
-   deletion leaves an orphan that reconciliation (Phase 9) can reclaim, while a row without its
+   deletion leaves an orphan that reconciliation (§12) can reclaim, while a row without its
    object would be a file that cannot be downloaded.
 5. An item whose transaction fails is logged and skipped; it is still in the bin and the next run
    retries it.
@@ -571,18 +576,91 @@ only detached from the item.
   it change nothing; a purge subtracts what it removed. Deleting a file therefore does not free
   quota — the bytes are released when the retention window ends.
 
-## 12. Audit
+## 12. Background jobs
+
+Decision: [ADR-011](DECISIONS.md#adr-011--durable-background-jobs-a-postgresql-queue-with-leases-and-a-fencing-token).
+
+Periodic work is announced in a PostgreSQL queue and run by a worker in the same process. Redis is
+not part of it: the row is the only record of pending work, so nothing is lost when Redis is
+unavailable or an instance restarts.
+
+### The queue
+
+`background_jobs` (`V7`): `id`, `type`, `state`, `dedupe_key`, `attempts`, `max_attempts`,
+`next_run_at`, `lease_token`, `lease_until`, `heartbeat_at`, `last_error`, `created_at`,
+`updated_at`, `finished_at`. States are `READY`, `RUNNING`, `RETRY`, `DONE` and `FAILED`; the
+database checks the type and the state, and requires a lease on every `RUNNING` row.
+
+| Step | Statement | Effect |
+|---|---|---|
+| Enqueue | `INSERT … ON CONFLICT DO NOTHING` | A `READY` job due at `next_run_at`; one unfinished job per `dedupe_key` |
+| Claim | `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED) RETURNING …` | The oldest due job — or a `RUNNING` job whose lease expired — becomes `RUNNING`, `attempts + 1`, with a new `lease_token` and `lease_until` |
+| Heartbeat | `UPDATE … WHERE id = ? AND state = 'RUNNING' AND lease_token = ?` | Extends the lease; no row updated means the job was taken over |
+| Complete | same `WHERE` | `DONE`, lease cleared |
+| Fail | same `WHERE` | `RETRY` after `min(retry-max, retry-base × 2^(attempt − 1))`, or `FAILED` once `attempts ≥ max_attempts` |
+| Reap | `UPDATE … WHERE state = 'RUNNING' AND lease_until <= now AND attempts >= max_attempts` | `FAILED`, so a job that keeps killing its worker cannot loop |
+| Prune | `DELETE … WHERE state IN ('DONE', 'FAILED') AND finished_at < cutoff` | Removes finished rows after `finished-ttl` |
+
+- **One hand-out.** The claim is one statement in its own transaction and the handler runs outside
+  any transaction, so two instances polling at once never get the same job.
+- **A lease is a time and a fencing token.** `lease_token` changes with every claim and every later
+  update presents it. A worker whose job was taken over updates nothing and gets a
+  `LeaseLostException`; a lease that has merely expired, without anyone taking the job, does not
+  stop its owner from finishing.
+- **A crash costs an attempt.** A job that was `RUNNING` when the process died is claimed again once
+  its lease expires (2 min by default), one attempt further.
+- **No payload.** The type is the unit of work and every handler scans a bounded batch.
+- **Dedupe.** Periodic jobs use their type as `dedupe_key`, so an interval that elapses while a job
+  is still unfinished does not pile up more of it.
+
+### The work
+
+| Job | Does | Interval |
+|---|---|---|
+| `UPLOAD_CLEANUP` | Expires abandoned sessions, finishes interrupted finalizations (§8), aborts multipart uploads no live session refers to | `cloudvault.upload.sweep-interval` (5 min) |
+| `TRASH_PURGE` | The retention sweep of §11 | `cloudvault.retention.sweep-interval` (1 h) |
+| `ORPHAN_RECONCILE` | Deletes objects that no version row and no ACTIVE or FINALIZING session refers to | `cloudvault.jobs.reconcile-interval` (1 h) |
+| `CHECKSUM_EXTRACT` | Streams the objects of versions without a client checksum; writes SHA-256 and detected content type to `file_version_metadata` | `cloudvault.jobs.extract-interval` (10 min) |
+| `QUOTA_REPAIR` | Recomputes `used_bytes` and `reserved_bytes` from the rows, one locked account at a time; audits `QUOTA_REPAIRED` when it corrects something | `cloudvault.jobs.quota-repair-interval` (1 h) |
+| `AUDIT_AGGREGATE` | Recomputes per-day, per-action counts for the last two UTC days into `audit_daily_rollups` | `cloudvault.jobs.audit-rollup-interval` (1 h) |
+
+- **Idempotent by contract.** A handler may run twice for the same rows: deleting an object twice,
+  recomputing a counter and re-reading a checksum are no-ops the second time. It heartbeats between
+  items and stops at the first heartbeat that fails.
+- **An item that fails does not stop the others.** The job fails at the end if any item failed, so
+  the failure is in the job row and the run is retried with backoff.
+- **Reconciliation is conservative.** It never touches a key that is not `objects/<uuid>`, anything
+  a version row or a live session still refers to, or anything younger than `orphan-grace` (25 h,
+  longer than a session lives). The grace period covers the moment in which a multipart upload
+  exists but the session has not been given its storage id yet.
+- **Measurements live beside the version.** A `file_versions` row is immutable (ADR-010), so the
+  server's checksum and detected type go to `file_version_metadata`, written once per version. The
+  type comes from the first bytes of the object; a declared type or a file name is not evidence.
+- **One worker per instance.** A single scheduler thread claims and runs one job at a time until
+  nothing is due, then polls again after `poll-interval` (1 s). Scale by adding instances.
+
+### Configuration
+
+`cloudvault.jobs.enabled`, `poll-interval`, `lease`, `max-attempts`, `retry-base`, `retry-max`,
+`finished-ttl`, `orphan-grace`, `reconcile-interval`, `extract-interval`, `quota-repair-interval`,
+`audit-rollup-interval`, `prune-interval`, `batch-size`. With `enabled: false` nothing is
+scheduled; the `test` profile turns it off so that tests enqueue work and run the worker
+themselves.
+
+## 13. Audit
 
 - `audit_events` is append-only: `id`, `actor_id`, `action`, `resource_type`, `resource_id`,
   `metadata` (JSONB), `created_at`. Writes use `JdbcTemplate` in the same transaction as the action
   they describe, so an action and its audit record commit or roll back together.
 - Recorded now: registration, sign-in, sign-out, refresh, refresh-token reuse, folder
   create/rename/move/delete, file rename/move/delete, upload started/aborted/expired/failed,
-  file uploaded, file version uploaded and restored, file and folder restored and purged, and
-  share created/revoked.
+  file uploaded, file version uploaded and restored, file and folder restored and purged,
+  share created/revoked, and a quota counter corrected by the repair job (`QUOTA_REPAIRED`).
+- `audit_daily_rollups` holds one row per UTC day and action, recomputed by the
+  `AUDIT_AGGREGATE` job for the last two days (§12). The raw events stay the record.
 - `GET /api/v1/activity` returns the caller's own events, newest first, keyset-paginated.
 
-## 13. Configuration and profiles
+## 14. Configuration and profiles
 
 Typed configuration lives under `cloudvault.*` and is bound to `CloudVaultProperties`
 (validated at startup). Profiles:
@@ -597,20 +675,22 @@ Secrets are never committed. `.env.example` documents every variable; `.env` is 
 
 Redis is configured through `spring.data.redis.*` and the three feature switches described in
 §9. The `prod` profile requires `CLOUDVAULT_REDIS_HOST`, because the base profile falls back to
-`localhost`.
+`localhost`. The job queue is configured under `cloudvault.jobs.*` (§12) and the `test` profile
+turns its scheduling off.
 
-## 14. Database migrations
+## 15. Database migrations
 
 - Flyway, `classpath:db/migration`, validated on migrate; Hibernate runs with `ddl-auto: validate`
   so the mapping and the schema cannot drift silently.
 - Migrations are scoped to the phase that needs them and are never edited after release:
   `V1` baseline (extensions), `V2` identity + audit, `V3` drive, `V4` upload sessions, parts and
   file versions, `V5` shares, `V6` version upload targets, the version-immutability trigger and
-  the recycle-bin indexes. Phases 9+ add `V7`, …
+  the recycle-bin indexes, `V7` the job queue, version metadata and audit rollups. Phases 10+
+  add `V8`, …
 - Constraints that express invariants (uniqueness, non-negative quota, allowed states) live in the
   database, not only in application code.
 
-## 15. Testing strategy
+## 16. Testing strategy
 
 | Kind | Tooling | Runs in |
 |---|---|---|
@@ -650,12 +730,23 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
   that target a purged folder end, a restore that committed first wins, a failed item is retried)
   and `QuotaInvariantIT` (after every operation `used_bytes` equals the sum of the stored version
   sizes).
+- Phase 9 has nine suites: `JobQueueIT` is the worker gate (a job is handed to exactly one
+  worker, two workers polling at once never get the same job, a lease that expires lets another
+  worker take over while the first can no longer change the job, a failed run is retried after a
+  backoff and then fails for good, a job that was running when the process died is run again,
+  periodic jobs are deduplicated, finished jobs are pruned); `StorageReconciliationIT` (the store
+  is a fake so that the age of an object can be chosen); `ChecksumExtractionIT`;
+  `QuotaRepairIT`; `AuditRollupIT`; `PeriodicJobsIT` (the upload sweeper and the purge sweep run
+  as jobs and every due job runs once per poll); `SchedulingConfigIT` and `SchedulingEnabledIT`
+  (with jobs disabled nothing is scheduled at all; with them enabled the eight fixed-delay tasks
+  are registered, each waiting one interval before its first run); and the unit test
+  `ContentTypesTest`.
 - Each test class that overrides properties gets its own application context, and Spring keeps
   every context alive for the whole run. The `test` profile therefore caps the connection pool at
   3 per context (`spring.datasource.hikari.maximum-pool-size`) and the container is started with
   `max_connections=200`, so the suite cannot exhaust the server's connections.
 
-## 16. Continuous integration
+## 17. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
@@ -665,10 +756,9 @@ Redis is configured through `spring.data.redis.*` and the three feature switches
   failing tests, the application-side error records behind any `500`, and Maven error lines;
   Surefire/Failsafe reports are also uploaded as artifacts.
 
-## 17. What comes next
+## 18. What comes next
 
 | Phase | Adds |
 |---|---|
-| 9 | PostgreSQL job queue with leases and retries; cleanup/reconciliation |
 | 10–12 | React SPA: foundation, drive and uploads, sharing and versions |
 | 13–14 | Hardening, then deployment, demo data and runbooks |

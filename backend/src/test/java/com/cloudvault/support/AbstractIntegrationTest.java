@@ -64,6 +64,12 @@ public abstract class AbstractIntegrationTest {
       // Every table references users, so this truncates the whole schema.
       jdbc.execute("TRUNCATE TABLE users CASCADE");
     }
+    // The job queue and the audit rollups belong to nobody, so they are truncated by name.
+    Boolean hasJobs = jdbc.queryForObject(
+        "SELECT to_regclass('public.background_jobs') IS NOT NULL", Boolean.class);
+    if (Boolean.TRUE.equals(hasJobs)) {
+      jdbc.execute("TRUNCATE TABLE background_jobs, audit_daily_rollups");
+    }
   }
 
   /** A signed-in test user: id, bearer token and the refresh cookie. */

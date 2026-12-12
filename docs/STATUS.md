@@ -5,9 +5,9 @@
 
 ```text
 PROJECT: CloudVault
-CURRENT PHASE: 8 — Versions & recycle bin (Phases 0–8 complete)
+CURRENT PHASE: 9 — Durable worker system (Phases 0–9 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: 2bec83a (CI green: 206 tests in both database modes)
+LAST VERIFIED COMMIT: a466423 (CI green: 252 tests in both database modes)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -15,7 +15,7 @@ FILES CHANGED: see below
 TESTS RUN: see below
 KNOWN BUGS / RISKS: see below
 CONTRACTS THAT MUST NOT CHANGE: see below
-NEXT TASK: Phase 9 — Durable worker system (docs/phases/phase-09.md)
+NEXT TASK: Phase 10 — Frontend foundation (docs/phases/phase-10.md)
 ACCEPTANCE CRITERIA: see below
 DO NOT: introduce Kafka, rewrite completed phases, invent test results, or change public contracts without an ADR.
 ```
@@ -33,11 +33,11 @@ DO NOT: introduce Kafka, rewrite completed phases, invent test results, or chang
 | 6 — Redis integration | complete | TTL/invalidation and rate-limit tests; Redis outage behaviour documented and tested | `ListingCacheIT`, `ListingCacheTtlIT`, `RateLimitIT`, `RedisOutageIT`, ADR-008 |
 | 7 — Sharing & permissions | complete | Permission matrix tests; revoked/expired links fail | `SharePermissionMatrixIT`, `LinkShareIT`, `ShareIT`, `LinkRateLimitIT`, ADR-009 |
 | 8 — Versions & recycle bin | complete | Restore tests and quota accounting invariant | `VersionIT`, `TrashIT`, `RetentionIT`, `QuotaInvariantIT`, ADR-010 |
-| 9–14 | not started | — | prompts in `docs/phases/` |
+| 9 — Durable worker system | complete | Lease expiry, retry, duplicate execution and process restart tests | `JobQueueIT`, `StorageReconciliationIT`, `ChecksumExtractionIT`, `QuotaRepairIT`, `AuditRollupIT`, `PeriodicJobsIT`, `SchedulingConfigIT`, `SchedulingEnabledIT`, `ContentTypesTest`, ADR-011 |
+| 10–14 | not started | — | prompts in `docs/phases/` |
 
-Phases 0–3 were merged into `main` through PR #1; Phases 4–8 are on
-`arena/c3d94cc9-cloud-vault`, which is a fast-forward of `main` plus five phases. No pull request
-is open for them.
+Phases 0–3 were merged into `main` through PR #1 and Phases 4–8 through PR #2. Phase 9 is on
+`arena/c3d94cc9-cloud-vault`, on top of `main`, and is open as PR #3.
 
 ## Implemented
 
@@ -63,8 +63,9 @@ is open for them.
 - **Phase 5** — upload sessions (create, resume, parts through the API or a presigned URL,
   complete, abort), quota reserved transactionally on creation and released on abort, expiry and
   failure, completion that validates parts/sizes/checksums, is idempotent and writes File +
-  FileVersion in one transaction, a scheduled sweeper that expires abandoned sessions and finishes
-  interrupted finalizations, and an authorised download endpoint — ADR-007. `V4` adds
+  FileVersion in one transaction, a sweeper that expires abandoned sessions and finishes
+  interrupted finalizations (since Phase 9 it runs as the `UPLOAD_CLEANUP` job), and an
+  authorised download endpoint — ADR-007. `V4` adds
   `upload_sessions`, `upload_parts`, `file_versions` and the `files.current_version_id` foreign key.
 - **Phase 6** — listing and search pages cached in Redis (cache-aside, 30 s TTL, invalidated per
   owner by a generation counter bumped after commit), atomic fixed-window rate limiting with four
@@ -85,17 +86,27 @@ is open for them.
   the history is listed newest first and an earlier version is restored by moving
   `files.current_version_id`; `DELETE` now leads to a recycle bin (`GET /api/v1/trash`,
   `POST /api/v1/files/{id}/restore`, `POST /api/v1/folders/{id}/restore`) whose items are purged
-  after `cloudvault.retention.trash-ttl` (30 days) by a scheduled sweep that removes rows, objects,
-  shares and the upload sessions that pointed at the item; `used_bytes` counts every stored
-  version, the bin included — ADR-010, `docs/ARCHITECTURE.md` §11. `V6` adds
-  `upload_sessions.target_file_id` with its one-target constraint, the version-immutability trigger
-  and the recycle-bin indexes.
+  after `cloudvault.retention.trash-ttl` (30 days) by a purge sweep that removes rows, objects,
+  shares and the upload sessions that pointed at the item (since Phase 9 it runs as the
+  `TRASH_PURGE` job); `used_bytes` counts every stored version, the bin included — ADR-010,
+  `docs/ARCHITECTURE.md` §11. `V6` adds `upload_sessions.target_file_id` with its one-target
+  constraint, the version-immutability trigger and the recycle-bin indexes.
+- **Phase 9** — periodic work is announced in a PostgreSQL job queue and run by a worker in the
+  backend process. A job is claimed in one statement with `SELECT … FOR UPDATE SKIP LOCKED` under a
+  lease and a fencing token, heartbeated while it runs, retried with exponential backoff and marked
+  `FAILED` once its attempts are used up; a job that was `RUNNING` when the process died is taken
+  over after its lease expires — ADR-011, `docs/ARCHITECTURE.md` §12. Six idempotent handlers:
+  upload cleanup (the Phase 5 sweeper plus the multipart uploads no live session refers to), the
+  Phase 8 purge, orphan reconciliation, checksum and content-type extraction into
+  `file_version_metadata`, quota repair with a `QUOTA_REPAIRED` audit event, and audit rollups.
+  `V7` adds `background_jobs`, `file_version_metadata` and `audit_daily_rollups`. Redis is not
+  part of the queue.
 
 ## Files changed
 
 | Area | Paths |
 |---|---|
-| Migrations | `backend/src/main/resources/db/migration/V1__baseline.sql` … `V6__versions_and_retention.sql` |
+| Migrations | `backend/src/main/resources/db/migration/V1__baseline.sql` … `V7__background_jobs.sql` |
 | Configuration | `backend/pom.xml`, `backend/src/main/resources/application*.yml`, `.env.example`, `infra/docker-compose.yml` |
 | Shared | `backend/src/main/java/com/cloudvault/common/`, `…/config/` |
 | Identity | `backend/src/main/java/com/cloudvault/identity/` |
@@ -104,6 +115,7 @@ is open for them.
 | Upload | `backend/src/main/java/com/cloudvault/upload/` |
 | Versions / quota | `backend/src/main/java/com/cloudvault/versions/`, `…/quota/` |
 | Retention | `backend/src/main/java/com/cloudvault/retention/` |
+| Jobs | `backend/src/main/java/com/cloudvault/jobs/` |
 | Cache | `backend/src/main/java/com/cloudvault/cache/` |
 | Rate limiting | `backend/src/main/java/com/cloudvault/ratelimit/` |
 | Sharing | `backend/src/main/java/com/cloudvault/sharing/` |
@@ -119,44 +131,62 @@ run locally. Verification happened in GitHub Actions (workflow `CI`).
 
 | Command (run by CI) | Commit | `CLOUDVAULT_TEST_DB` | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | `2bec83a` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 206 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | `2bec83a` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 206 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `a466423` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 252 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | `a466423` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 252 run, 0 failures, 0 errors, 0 skipped |
 
 Reports are the `backend-test-report (<mode>)` check runs on the commit (testcontainers
-`146204923170`, embedded `146204690748`). To reproduce locally: `cd backend && mvn verify`
+`150616472958`, embedded `150616407461`). To reproduce locally: `cd backend && mvn verify`
 (auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
 Redis tests are then skipped, so use Docker to reproduce the counts above.
 
-Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `MigrationIT` 11,
+Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `MigrationIT` 13,
 `AuthIT` 15, `SecurityIT` 10, `FolderIT` 20 (13 tests, one of them parameterised over 7 names),
-`FileIT` 6, `ListingIT` 11, `ActivityIT` 5, `StorageProviderIT` 11, `UploadSessionIT` 21,
+`FileIT` 6, `ListingIT` 11, `ActivityIT` 5, `StorageProviderIT` 12, `UploadSessionIT` 21,
 `UploadQuotaIT` 3, `UploadRecoveryIT` 5, `DownloadIT` 4, `ListingCacheIT` 7, `ListingCacheTtlIT` 1,
 `RateLimitInterceptorTest` 2 (unit), `RateLimitIT` 2, `RateLimitWindowIT` 1, `AuthRateLimitIT` 1,
 `UploadRateLimitIT` 1, `RedisOutageIT` 4, `UploadCoordinationIT` 4, `ShareTokensTest` 3 (unit),
 `RequestPathsTest` 2 (unit), `ShareIT` 9, `SharePermissionMatrixIT` 6, `LinkShareIT` 6,
-`LinkRateLimitIT` 1, `VersionIT` 7, `TrashIT` 9, `RetentionIT` 6, `QuotaInvariantIT` 2.
+`LinkRateLimitIT` 1, `VersionIT` 7, `TrashIT` 9, `RetentionIT` 6, `QuotaInvariantIT` 2,
+`JobQueueIT` 16, `StorageReconciliationIT` 4, `ChecksumExtractionIT` 5, `QuotaRepairIT` 4,
+`AuditRollupIT` 4, `PeriodicJobsIT` 3, `SchedulingConfigIT` 1, `SchedulingEnabledIT` 1,
+`ContentTypesTest` 5 (unit).
 
-Commits of this phase: `538b35e` (implementation, 40 files), `704c338` (`TrashRow` was imported
-from the wrong repository and `FolderController` lacked the `Operation` import), `6133d7b` (the
-requested file name was reassigned inside the transaction lambda, so it was not effectively
-final), `f2019d6` (`assertThat(JsonPath.read(...))` is ambiguous between the `Predicate` and
-`IntPredicate` overloads), `a78bf38` (the immutability test calls a method that throws a checked
-exception), `2bec83a` (a share made directly on a file still granted access to the version history
-of that file while it was in the bin). Every commit before `2bec83a` was red and was fixed; see
-`git log`. The commit that updates this file changes documentation only.
+Commits of this phase: `eb3dbc1` (implementation, 45 files), `bd91adf` (one test method did not
+declare the checked exception `registerAndLogin` throws, so test compilation failed), `af3136a`
+(three tests asserted the wrong thing: the pruning test also aged the job that had only just
+finished, the "correct accounts" test seeded the rows without setting the quota counters, and the
+fake object store kept multipart uploads under a label instead of their storage-side id),
+`157e367` (added the scheduling test, which did not compile: `@TestPropertySource` cannot
+annotate a method and `IntervalTask.getInterval()` returns milliseconds), `a466423` (that test
+split into a disabled and an enabled class, reading `getIntervalDuration()`). Every commit before
+`a466423` was red and was fixed; see `git log`. The commit that updates this file changes
+documentation only.
 
 ## Known bugs / risks
 
 - **Not run against the local Compose stack.** The application has only been exercised by CI
   against real PostgreSQL (container and embedded), S3Mock and Redis. The `dev` profile and
   `infra/docker-compose.yml` have not been started end to end by an agent.
-- **A purge deletes objects best effort, after the rows are gone.** If object storage is
+- **A purge still deletes objects best effort, after the rows are gone.** If object storage is
   unavailable at that moment the object stays behind as an orphan, and so does a multipart upload
-  that could not be aborted. Phase 9's reconciliation job has to reclaim both.
-- **The purge sweep is an in-process scheduled task**, not the durable job queue of Phase 9. It is
-  safe on several instances — every candidate is re-checked under the owner's tree lock — but it
-  runs only while an instance is up, and a failed item is retried no earlier than the next
-  interval.
+  that could not be aborted. `ORPHAN_RECONCILE` and `UPLOAD_CLEANUP` reclaim both, but only after
+  `cloudvault.jobs.orphan-grace` (25 h) plus the interval of the job — never at once.
+- **Reconciliation holds the whole object list and the whole set of referenced keys in memory.**
+  That is fine at the current scale and is a Phase 13 load-test item.
+- **One scheduler thread per instance runs the jobs and the periodic announcements.** A job that
+  runs for minutes delays the announcements on that instance; the dedupe key keeps the backlog at
+  one job per type. A payload per job or a thread pool would need an ADR.
+- **A stale worker can still finish the item it is working on.** The fencing token stops it from
+  recording an outcome and the next heartbeat ends the run, but a side effect already in flight is
+  not fenced; that is why every handler is idempotent.
+- **There is no way to look at or re-run a job except the database.** A `FAILED` periodic job is
+  replaced by the next interval's job, which starts with a fresh attempt counter. An admin
+  endpoint belongs to Phase 13.
+- **The worker is off in the `test` profile.** `SchedulingEnabledIT` proves that the scheduler
+  registers the eight tasks when it is on, but no test lets the worker run on a timer; the job
+  tests enqueue work and run the worker themselves.
+- **The job table grows with periodic jobs.** Finished rows are deleted after
+  `cloudvault.jobs.finished-ttl` (7 d).
 - **Deleting a file does not free quota, by decision (ADR-010).** There is no "empty the bin now"
   endpoint and no way to delete a single version, so a user who needs space immediately has to wait
   for the retention window to end.
@@ -198,9 +228,9 @@ of that file while it was in the bin). Every commit before `2bec83a` was red and
   and retention integration tests, which need object storage.
 - **The `test` profile caps the connection pool at 3 per context.** A future test that needs many
   concurrent database connections must raise `spring.datasource.hikari.maximum-pool-size`.
-- **Few unit tests.** Only `RateLimitInterceptorTest`, `ShareTokensTest` and `RequestPathsTest`;
-  cursor encoding, name normalisation, chunk arithmetic and listing page assembly are covered
-  through integration tests only. Phase 8 added integration tests only.
+- **Few unit tests.** Only `RateLimitInterceptorTest`, `ShareTokensTest`, `RequestPathsTest` and
+  `ContentTypesTest`; cursor encoding, name normalisation, chunk arithmetic and listing page
+  assembly are covered through integration tests only.
 - **A file row without a version answers `409 file.no_content`** on download. Only rows seeded by
   the Phase 3 tests are in that state; every file created through the API has a version.
 - **Whole-object checksum verification reads the object once** at completion, when the client
@@ -230,8 +260,10 @@ of that file while it was in the bin). Every commit before `2bec83a` was red and
 - The `users`, `quota_accounts`, `auth_sessions`, `audit_events`, `folders`, `files`,
   `file_versions`, `upload_sessions`, `upload_parts` and `shares` columns and constraints created
   by `V2`/`V3`/`V4`/`V5`, and the `V6` additions (`upload_sessions.target_file_id`,
-  `ck_upload_sessions_one_target`, `trg_file_versions_immutable`, the recycle-bin indexes); later
-  phases add migrations, they do not edit these.
+  `ck_upload_sessions_one_target`, `trg_file_versions_immutable`, the recycle-bin indexes), and
+  the `V7` tables `background_jobs`, `file_version_metadata` and `audit_daily_rollups` with their
+  constraints (job type and state, the lease on a `RUNNING` row, one unfinished job per
+  `dedupe_key`, the SHA-256 format); later phases add migrations, they do not edit these.
 - Version semantics (ADR-010): a version row is immutable, version numbers are unique per file and
   never reused, a restore moves `files.current_version_id` and copies nothing, and history is
   readable by the owner and by an active share while restore is owner-only.
@@ -256,52 +288,58 @@ of that file while it was in the bin). Every commit before `2bec83a` was red and
   (`cv:cache:*`, `cv:rl:*`, `cv:upload:*`) follows ADR-008. No authorisation decision is cached.
 - The refresh-cookie attributes (`HttpOnly`, `SameSite=Lax`, path `/api/v1/auth`) and the rule
   that only token hashes are stored.
+- Job-queue semantics (ADR-011): the states `READY`/`RUNNING`/`RETRY`/`DONE`/`FAILED`, one claim
+  per job (`FOR UPDATE SKIP LOCKED`), a lease that is a time and a fencing token, a stale worker
+  that changes nothing and gets a `LeaseLostException`, backoff
+  `min(retry-max, retry-base × 2^(attempt − 1))`, terminal `FAILED` at `max-attempts`, one
+  unfinished job per `dedupe_key`, and no Redis in the queue. Job type names are stored as strings
+  and are never renamed.
+- Reconciliation never deletes an object or aborts a multipart upload that a `file_versions` row or
+  an ACTIVE/FINALIZING upload session refers to, a key that is not `objects/<uuid>`, or anything
+  younger than `cloudvault.jobs.orphan-grace`.
+- A `file_versions` row stays immutable; the server's own checksum and detected content type live
+  in `file_version_metadata`, one row per version.
 - Cursor strings are opaque to clients; the internal encoding may change, the behaviour may not.
 - Virtual root addressing (`root` path segment, `id: null`, name `My Drive`) and the PATCH rule that
   an omitted field is unchanged while an explicit `null` moves an item to the root.
 
 ## Next task
 
-Implement **Phase 9 — Durable worker system** from `docs/phases/phase-09.md`: a PostgreSQL job
-queue whose rows are claimed with `SELECT … FOR UPDATE SKIP LOCKED`, leased, retried with backoff
-and marked terminal, with heartbeats so a stale worker cannot finalise work it no longer owns, and
-cleanup, orphan reconciliation, checksum/metadata extraction and quota repair jobs that are
-idempotent. Read `docs/PROJECT_SPEC.md` §8 (background jobs without Kafka) and §10,
-`docs/ARCHITECTURE.md` §8 ("Failure and recovery"), §9 ("Upload coordination") and §11 ("Retention
-sweep"), and ADR-007, ADR-008 and ADR-010 first. Phase 9 owns what Phase 8 left behind on purpose:
-the purge sweep is an in-process scheduled task that should become a durable job, and purged
-objects that could not be deleted are orphans waiting for reconciliation. Redis may hint or
-coordinate but must never be the only record of pending work.
+Implement **Phase 10 — Frontend foundation** from `docs/phases/phase-10.md`: a React + TypeScript
+SPA in `frontend/` (the directory does not exist yet) that builds, lints and type-checks in CI,
+with routing, the app layout, a typed API client generated from or checked against the backend's
+OpenAPI document, and sign-in, registration, sign-out and expired-session handling that work end
+to end against the API. The access token stays in memory and is renewed through the `cv_refresh`
+cookie. Read `docs/PROJECT_SPEC.md` §6 (API contract), §9 (frontend pages) and §10, the "Try the
+API" section of `README.md`, and ADR-001 (bearer access token + HttpOnly refresh cookie), ADR-003
+(API conventions) and ADR-008 (what a client may assume about the Redis-backed features) first.
+Phase 10 adds a Node toolchain and a frontend job to `.github/workflows/ci.yml`; it does not change
+the backend contract. The exit gate is build/lint/type-check plus route smoke tests.
 
-## Acceptance criteria (Phase 8)
+## Acceptance criteria (Phase 9)
 
-- [x] Each upload creates an immutable version object; version numbers are unique per file —
-      `VersionIT.aSecondUploadToTheSameFileBecomesVersionTwoAndMovesThePointer`,
-      `VersionIT.aVersionCannotBeRewrittenNotEvenByTheDatabase`,
-      `MigrationIT.versionRowsCannotBeChangedOnceWritten`,
-      `MigrationIT.versionNumbersAreUniquePerFile`,
-      `MigrationIT.anUploadSessionTargetsEitherAFolderOrAFile`.
-- [x] Version history can be listed and an earlier version restored —
-      `VersionIT.restoringAnEarlierVersionMakesItCurrentWithoutChangingHistory`,
-      `VersionIT.theHistoryIsPaginatedNewestFirstAndCursorsStayWithTheirFile`,
-      `VersionIT.aRecipientMayReadTheHistoryButOnlyTheOwnerMayRestore`,
-      `VersionIT.aVersionUploadMustNotNameAFolderOrAFileTheCallerCannotSee`,
-      `VersionIT.completingAVersionUploadAfterTheFileWasDeletedFailsAndReleasesTheReservation`.
-- [x] Soft-deleted items are retained for a defined window, can be restored, and are purged
-      afterwards — `TrashIT` (bin entry, restore of a file and of a subtree, name collisions, type
-      filter and cursor, privacy, shares pausing and resuming),
-      `RetentionIT.nothingIsPurgedWhileTheItemIsInsideTheWindow`,
-      `RetentionIT.purgingAFileRemovesItsRowsObjectsSharesAndQuota`,
-      `RetentionIT.purgingAFolderTakesItsSubtreeUploadsAndSharesWithIt`,
-      `RetentionIT.aRestoreThatCommittedFirstWinsOverTheSweep`,
-      `RetentionIT.theSweepPurgesOnlyWhatIsPastItsWindow`,
-      `RetentionIT.anItemWhosePurgeFailsIsSkippedAndTriedAgain`.
-- [x] Quota accounting stays correct across delete, restore and version changes —
-      `QuotaInvariantIT.usageAlwaysEqualsTheBytesThatAreStillStored`,
-      `QuotaInvariantIT.aNewVersionIsChargedLikeAnyOtherUpload`,
-      `TrashIT.deletingAndRestoringNeverChangeQuota`.
-- [x] Restore tests and the quota invariant test pass — 206 tests green in both CI database modes.
-- [x] The questions Phase 7 left open are settled: quota for retained versions and for the bin
-      (ADR-010, answering `docs/PROJECT_SPEC.md` §15), shares on restored and purged items
-      (ADR-010), and upload sessions that target an item being purged
-      (`RetentionIT.purgingAFolderTakesItsSubtreeUploadsAndSharesWithIt`).
+- [x] BackgroundJob rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED`, leased, retried with
+      backoff and marked terminal — `JobQueueIT.aJobIsHandedToExactlyOneWorker`,
+      `JobQueueIT.twoWorkersPollingAtOnceNeverGetTheSameJob`,
+      `JobQueueIT.aFailedRunComesBackAfterABackoff`,
+      `JobQueueIT.theBackoffDoublesPerAttemptAndIsCapped`,
+      `JobQueueIT.aJobThatUsedUpItsAttemptsFailsForGood`,
+      `MigrationIT.jobConstraintsAreEnforced`.
+- [x] Workers heartbeat long jobs; a stale worker cannot finalise work it no longer owns —
+      `JobQueueIT.aHeartbeatKeepsALongRunningJob`,
+      `JobQueueIT.aWorkerWhoseLeaseExpiredCannotChangeAJobAnotherWorkerTookOver`,
+      `JobQueueIT.aLostLeaseEndsTheRunAndRecordsNothing`,
+      `StorageReconciliationIT.aLostLeaseStopsTheSweepBeforeAnythingIsDeleted`.
+- [x] Cleanup, orphan reconciliation, checksum/metadata extraction and quota repair jobs exist and
+      are idempotent — `StorageReconciliationIT`, `ChecksumExtractionIT`
+      (`runningTheJobAgainMeasuresNothingTwice`), `QuotaRepairIT`
+      (`runningTheJobAgainFindsNothingLeftToRepair`), `AuditRollupIT`
+      (`recomputingReplacesTheCountInsteadOfAddingToIt`), `PeriodicJobsIT`
+      (`uploadCleanupRunsAsAJob`, `trashPurgeRunsAsAJob`, `everyDueJobIsRunOncePerPoll`).
+- [x] Redis may hint or coordinate but is never the only record of pending work — the queue is a
+      PostgreSQL table and no job code touches Redis (ADR-011).
+- [x] Crash/restart and duplicate-execution tests pass —
+      `JobQueueIT.aJobThatWasRunningWhenTheProcessDiedIsRunAgain`,
+      `JobQueueIT.aJobWhoseWorkerDiedOnItsLastAttemptIsFailedInsteadOfLooping`,
+      `JobQueueIT.twoWorkersPollingAtOnceNeverGetTheSameJob`, and the idempotency tests above;
+      252 tests green in both CI database modes.

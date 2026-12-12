@@ -228,6 +228,41 @@ class StorageProviderIT extends AbstractStorageIntegrationTest {
         .isInstanceOf(StorageException.class);
   }
 
+  @Test
+  void listsObjectsAndMultipartUploadsForReconciliation() throws IOException {
+    String first = ObjectKeys.random();
+    String second = ObjectKeys.random();
+    storage.put(first, file(randomBytes(1024, 9)), "application/octet-stream");
+    storage.put(second, file(randomBytes(2048, 10)), "application/octet-stream");
+    String uploadKey = ObjectKeys.random();
+    String uploadId = storage.createMultipartUpload(uploadKey, "application/octet-stream");
+    storage.uploadPart(uploadKey, uploadId, 1, file(randomBytes(1024, 11)));
+
+    // The bucket is shared by the whole class, so the assertions are about this test's keys.
+    assertThat(storage.listObjects())
+        .filteredOn(object -> object.key().equals(first) || object.key().equals(second))
+        .extracting(StoredObjectInfo::key, StoredObjectInfo::size)
+        .containsExactlyInAnyOrder(tuple(first, 1024L), tuple(second, 2048L));
+    assertThat(storage.listObjects())
+        .allSatisfy(object -> assertThat(object.lastModified()).isNotNull());
+
+    assertThat(storage.listMultipartUploads())
+        .extracting(MultipartUploadInfo::key, MultipartUploadInfo::uploadId)
+        .contains(tuple(uploadKey, uploadId));
+    assertThat(storage.listMultipartUploads())
+        .allSatisfy(upload -> assertThat(upload.initiated()).isNotNull());
+
+    storage.abortMultipartUpload(uploadKey, uploadId);
+    assertThat(storage.listMultipartUploads())
+        .extracting(MultipartUploadInfo::uploadId)
+        .doesNotContain(uploadId);
+    storage.delete(first);
+    storage.delete(second);
+    assertThat(storage.listObjects())
+        .extracting(StoredObjectInfo::key)
+        .doesNotContain(first, second);
+  }
+
   private static String rootCause(Throwable throwable) {
     Throwable current = throwable;
     while (current.getCause() != null) {

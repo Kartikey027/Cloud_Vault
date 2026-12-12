@@ -62,8 +62,17 @@ public class UploadMaintenanceService {
    * Rows locked by another instance are skipped, so several instances can run this at the same time.
    */
   public int expireStaleSessions() {
+    return expireStaleSessions(() -> {});
+  }
+
+  /**
+   * The same passes with something to run before each finalization that is finished, for a job that
+   * has to renew its lease while it works. That callback runs outside the per-session error
+   * handling: a lease that is lost ends the pass instead of counting as a session that failed.
+   */
+  public int expireStaleSessions(Runnable betweenSessions) {
     int expired = expireAbandonedSessions();
-    int reconciled = reconcileInterruptedFinalizations();
+    int reconciled = reconcileInterruptedFinalizations(betweenSessions);
     return expired + reconciled;
   }
 
@@ -131,6 +140,10 @@ public class UploadMaintenanceService {
    * simply completed twice with the same result.
    */
   public int reconcileInterruptedFinalizations() {
+    return reconcileInterruptedFinalizations(() -> {});
+  }
+
+  private int reconcileInterruptedFinalizations(Runnable betweenSessions) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     List<InterruptedUpload> interrupted = tx.execute(status -> jdbc.query(
         """
@@ -151,6 +164,7 @@ public class UploadMaintenanceService {
     }
     int reconciled = 0;
     for (InterruptedUpload row : interrupted) {
+      betweenSessions.run();
       try {
         uploads.complete(row.userId(), row.id(), null);
         reconciled++;

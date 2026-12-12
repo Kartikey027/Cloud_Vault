@@ -24,7 +24,8 @@ public record CloudVaultProperties(
     @NotNull @Valid Cache cache,
     @NotNull @Valid RateLimit rateLimit,
     @NotNull @Valid Share share,
-    @NotNull @Valid Retention retention) {
+    @NotNull @Valid Retention retention,
+    @NotNull @Valid Jobs jobs) {
 
   public record Security(
       @NotNull @Valid Jwt jwt,
@@ -119,4 +120,28 @@ public record CloudVaultProperties(
    */
   public record Retention(
       @NotNull Duration trashTtl, @NotNull Duration sweepInterval, @Positive int batchSize) {}
+
+  /**
+   * Background jobs (Phase 9). With {@code enabled} the periodic work is enqueued and a worker
+   * polls the queue every {@code pollInterval}. A claim is good for {@code lease} unless the
+   * handler renews it; a failure is retried after {@code retryBase} doubled per attempt, up to
+   * {@code retryMax}, until {@code maxAttempts} is used up. Objects and multipart uploads younger
+   * than {@code orphanGrace} are never reclaimed. Finished jobs are deleted after
+   * {@code finishedTtl}, and a handler looks at {@code batchSize} rows per run.
+   */
+  public record Jobs(
+      boolean enabled,
+      @NotNull Duration pollInterval,
+      @NotNull Duration lease,
+      @Positive int maxAttempts,
+      @NotNull Duration retryBase,
+      @NotNull Duration retryMax,
+      @NotNull Duration finishedTtl,
+      @NotNull Duration orphanGrace,
+      @NotNull Duration reconcileInterval,
+      @NotNull Duration extractInterval,
+      @NotNull Duration quotaRepairInterval,
+      @NotNull Duration auditRollupInterval,
+      @NotNull Duration pruneInterval,
+      @Positive int batchSize) {}
 }
