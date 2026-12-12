@@ -17,6 +17,8 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-009 | Share policy: read-only shares, hashed link tokens, live authorization | Accepted | 2026-12-06 |
 | ADR-010 | Versions, recycle bin and what counts toward quota | Accepted | 2026-12-06 |
 | ADR-011 | Durable background jobs: a PostgreSQL queue with leases and a fencing token | Accepted | 2026-12-06 |
+| ADR-012 | Frontend foundation: React SPA with a typed client generated from the committed OpenAPI document | Accepted | 2026-12-12 |
+| ADR-013 | Session renewal in the browser: in-memory access token, one refresh at a time across tabs | Accepted | 2026-12-12 |
 
 ### Decisions still open (record when the phase starts)
 
@@ -756,3 +758,140 @@ Redis (`cv:job:{jobId}:lease`).
   every run leaves a row that says what happened.
 - An orphaned object is reclaimed after `orphan-grace` plus `reconcile-interval`, not at once.
 - The job table grows with periodic jobs; finished rows are pruned after `finished-ttl`.
+
+---
+
+## ADR-012 — Frontend foundation: React SPA with a typed client generated from the committed OpenAPI document
+
+**Status:** Accepted · **Date:** 2026-12-12 · **Phase:** 10
+
+### Context
+
+PROJECT_SPEC §9 asks for a React + TypeScript SPA that uses "React Query/TanStack Query or
+equivalent for server state" and a "typed API client generated from OpenAPI if practical", and
+§12 gates the frontend on lint/typecheck, error states, keyboard/accessibility and upload
+recovery. The Phase 10 prompt adds routing, the app layout, sign-in, registration, sign-out and
+expired-session handling, with the access token in memory.
+
+The OpenAPI document springdoc derived from the controllers was not a usable source for a typed
+client. It described only `200` responses, so every error was `unknown`; it took the required
+properties of a schema from its validation annotations, so every property of a response DTO was
+optional even though Jackson writes all components of a record; and it said nothing about `null`,
+so a generated client had to guard every field.
+
+### Decision
+
+- **Stack.** React 19, TypeScript 5.9 (`strict`, `noUncheckedIndexedAccess`), Vite 8,
+  react-router 8 (data router), TanStack Query 5 for server state, Vitest + Testing Library for
+  tests, and oxlint with its type-aware rules (`oxlint-tsgolint`) for linting. Node 22.22 or newer.
+- **The OpenAPI document is a committed contract.** `openapi/cloudvault-v1.json` is exported from
+  the running application by `OpenApiDocumentIT`, which fails when the committed copy differs
+  from what the API serves. A stale copy is attached to the test report, so the fix is to commit
+  the export and regenerate the client.
+- **The client is generated.** `openapi-typescript` turns the document into
+  `frontend/src/api/schema.d.ts`; `openapi-fetch` is the typed client over it. CI checks that the
+  generated file is current (`npm run check:api`).
+- **The document describes responses precisely.** `OpenApiConfig` adds what springdoc cannot
+  derive: a schema that is only ever a response lists every property as required; the response
+  properties that can be `null` are listed in one table and typed `["…", "null"]` (a reference
+  gets a `null` branch beside it); every operation documents a `default` response that is the
+  `Problem` schema under `application/problem+json`. A schema that is also a request body keeps
+  the requiredness of its validation annotations, where an omitted field means "unchanged"
+  (ADR-003).
+- **Errors are typed in the app.** A failed call becomes an `ApiError` with the problem's `code`,
+  `message`, `requestId` and field errors; a response that is not a problem document (a proxy's
+  HTML, for example) and a request that never reached the server get their own codes.
+- **ESLint is not used.** The create-vite template has moved to oxlint; ESLint 9 is deprecated and
+  its React and accessibility plugins do not yet support ESLint 10.
+- **Browser end-to-end tests wait for Phase 11**, which has a backend to run them against. The
+  Phase 10 tests replace the network with an in-memory stand-in for the authentication endpoints
+  and exercise the real client, session handling, router and pages.
+
+### Alternatives considered
+
+- **Hand-written types and a hand-written fetch wrapper.** No generation step, but the types drift
+  from the API silently; the snapshot test makes the drift a failing build.
+- **`orval`, `openapi-generator` or RTK Query codegen.** They generate clients with their own
+  shapes and, for the first two, a runtime or a Java toolchain. `openapi-typescript` emits types
+  only, and `openapi-fetch` is a thin typed wrapper over `fetch`.
+- **A framework with server rendering (Next.js, Remix).** The API is a separate Spring Boot
+  service with its own session model; a server-rendered app would add a second deployment unit and
+  a second place where tokens live.
+- **Leaving the document as springdoc derived it and making the client defensive.** Every
+  response field would stay optional, so the UI would need a fallback for values the API always
+  sends.
+- **Documenting nullability with annotations on every DTO.** More precise at the source, but it
+  touches every record of the completed phases and adds an annotation that has no runtime effect.
+
+### Consequences
+
+- A response DTO that gains a nullable property must be added to `NULLABLE_PROPERTIES` in
+  `OpenApiConfig`, or the generated type will not allow `null` for it.
+- A backend change that alters the document fails `OpenApiDocumentIT` until the export is
+  committed and `npm run gen:api` is run; the frontend job then checks the generated file.
+- The document still names `200` as the only success status of all 34 operations although the API
+  answers `201` or `204` for nine of them: the handlers build a `ResponseEntity` and carry no
+  `@ResponseStatus`, so springdoc documents the default. The client accepts any 2xx.
+  `docs/STATUS.md` records this as a known gap.
+- The frontend has its own CI job (Node 22): generated types, lint, type-check, tests, build.
+
+---
+
+## ADR-013 — Session renewal in the browser: in-memory access token, one refresh at a time across tabs
+
+**Status:** Accepted · **Date:** 2026-12-12 · **Phase:** 10
+
+### Context
+
+ADR-001 fixes the transport: a 15-minute JWT access token in `Authorization: Bearer` that the SPA
+keeps in memory, and an opaque refresh token in an `HttpOnly` cookie scoped to `/api/v1/auth`.
+The API rotates the refresh token on every use and, when a token that was already rotated is
+presented again, revokes the whole session family and answers `401 auth.refresh_reused`.
+
+Every tab of the same origin shares that cookie. A client that refreshes once per rejected request
+or once per tab will therefore present the same token twice whenever two tabs refresh at the same
+moment — two tabs opening together, or two tabs whose 15-minute tokens expire together — and the
+API will sign the user out everywhere.
+
+### Decision
+
+- **The access token is a variable in the API client.** It is never written to `localStorage`,
+  `sessionStorage` or a cookie the script can read. A reload keeps the user signed in by
+  exchanging the refresh cookie on load.
+- **One refresh at a time per tab.** Requests that see the expired token share one refresh.
+- **Tabs take turns.** A refresh runs while holding a Web Locks lock (`cloudvault.refresh`), so a
+  second tab reads the rotated cookie only after the first has finished. Browsers without the Web
+  Locks API refresh without it; a single tab is still safe.
+- **A `401` on a request that carried a token is retried once** after a successful refresh, with a
+  copy of the original request and the new token. A `401` on a request that carried no token is
+  the answer to that request, not an expired session.
+- **A rejected refresh cookie ends the session.** The token is dropped, the TanStack Query cache
+  is cleared, and the user is sent to the sign-in page with a notice and the page they came from.
+- **Sign-out tells the server first.** If the call fails for any reason other than a `401` (the
+  cookie is already gone), the session stays and the error is shown; a silent local sign-out would
+  leave a valid cookie behind.
+
+### Alternatives considered
+
+- **The access token in `localStorage`.** Survives a reload without a refresh call, but an XSS bug
+  exposes it; ADR-001 and the blueprint rule it out.
+- **Refreshing on a timer from the token's `exp`.** Avoids the failed request, but every tab still
+  has its own timer and the race is the same; the reactive refresh is the only one that has to be
+  correct.
+- **No cross-tab coordination and a lenient server.** The server would have to accept a refresh
+  token twice within a grace period, which weakens reuse detection for a stolen token.
+- **`BroadcastChannel` to share the token between tabs.** It would need its own protocol for
+  "who refreshes", and a tab that is asleep when the message is sent still refreshes later; the
+  lock makes the browser arbitrate.
+- **Signing out locally when the server cannot be reached.** The refresh cookie would still be
+  valid, so the next reload would sign the user back in.
+
+### Consequences
+
+- Without the Web Locks API (a non-secure origin other than `localhost`) two tabs that refresh at
+  the same moment can still revoke the session; the user signs in again and nothing else is lost.
+- A request body is copied so that the request can be retried; for a very large body that doubles
+  the memory until the response arrives. Uploads go straight to object storage with a presigned
+  URL (ADR-007), so this affects only JSON calls in practice.
+- An access token stays valid until it expires (15 minutes) after sign-out in another tab; the
+  next call from the first tab gets a `401`, the refresh fails and the tab returns to sign-in.

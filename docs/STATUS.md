@@ -5,9 +5,9 @@
 
 ```text
 PROJECT: CloudVault
-CURRENT PHASE: 9 — Durable worker system (Phases 0–9 complete)
+CURRENT PHASE: 10 — Frontend foundation (Phases 0–10 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: a466423 (CI green: 252 tests in both database modes)
+LAST VERIFIED COMMIT: 26bcfe8 (CI green: backend 260 tests in both database modes; frontend check:api, lint, type-check, 89 tests, build)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -15,7 +15,7 @@ FILES CHANGED: see below
 TESTS RUN: see below
 KNOWN BUGS / RISKS: see below
 CONTRACTS THAT MUST NOT CHANGE: see below
-NEXT TASK: Phase 10 — Frontend foundation (docs/phases/phase-10.md)
+NEXT TASK: Phase 11 — Drive UI & uploads (docs/phases/phase-11.md)
 ACCEPTANCE CRITERIA: see below
 DO NOT: introduce Kafka, rewrite completed phases, invent test results, or change public contracts without an ADR.
 ```
@@ -34,10 +34,12 @@ DO NOT: introduce Kafka, rewrite completed phases, invent test results, or chang
 | 7 — Sharing & permissions | complete | Permission matrix tests; revoked/expired links fail | `SharePermissionMatrixIT`, `LinkShareIT`, `ShareIT`, `LinkRateLimitIT`, ADR-009 |
 | 8 — Versions & recycle bin | complete | Restore tests and quota accounting invariant | `VersionIT`, `TrashIT`, `RetentionIT`, `QuotaInvariantIT`, ADR-010 |
 | 9 — Durable worker system | complete | Lease expiry, retry, duplicate execution and process restart tests | `JobQueueIT`, `StorageReconciliationIT`, `ChecksumExtractionIT`, `QuotaRepairIT`, `AuditRollupIT`, `PeriodicJobsIT`, `SchedulingConfigIT`, `SchedulingEnabledIT`, `ContentTypesTest`, ADR-011 |
-| 10–14 | not started | — | prompts in `docs/phases/` |
+| 10 — Frontend foundation | complete | Build/lint/type-check and route smoke tests | `frontend/` (89 tests), `OpenApiDocumentIT`, `OpenApiConfigTest`, `Frontend` CI job, ADR-012, ADR-013 |
+| 11–14 | not started | — | prompts in `docs/phases/` |
 
 Phases 0–3 were merged into `main` through PR #1, Phases 4–8 through PR #2 and Phase 9 through
-PR #3 (merge commit `6c9d1aa`).
+PR #3 (merge commit `6c9d1aa`). Phase 10 is on `arena/c3d94cc9-cloud-vault`; its pull request is
+open and not merged.
 
 ## Implemented
 
@@ -101,6 +103,15 @@ PR #3 (merge commit `6c9d1aa`).
   `file_version_metadata`, quota repair with a `QUOTA_REPAIRED` audit event, and audit rollups.
   `V7` adds `background_jobs`, `file_version_metadata` and `audit_daily_rollups`. Redis is not
   part of the queue.
+- **Phase 10** — a React 19 + TypeScript SPA in `frontend/` (Vite, react-router, TanStack Query,
+  oxlint): routing, the signed-in and the sign-out layout, sign-in, registration, sign-out and
+  expired-session handling. The API client is generated from `openapi/cloudvault-v1.json`, the
+  OpenAPI document exported from the running API and pinned by `OpenApiDocumentIT`; `OpenApiConfig`
+  now describes response requiredness, nullable properties and problem responses so the generated
+  types are exact — ADR-012. The access token lives in memory and is renewed through the
+  `cv_refresh` cookie, one refresh at a time per tab and across tabs — ADR-013,
+  `docs/ARCHITECTURE.md` §18. The tests run the real client, session handling, router and pages
+  against an in-memory stand-in for the authentication endpoints; CI has a `Frontend` job.
 
 ## Files changed
 
@@ -121,23 +132,32 @@ PR #3 (merge commit `6c9d1aa`).
 | Sharing | `backend/src/main/java/com/cloudvault/sharing/` |
 | Audit | `backend/src/main/java/com/cloudvault/audit/` |
 | Tests | `backend/src/test/java/com/cloudvault/` |
+| OpenAPI | `openapi/cloudvault-v1.json`, `backend/src/main/java/com/cloudvault/config/OpenApiConfig.java`, `backend/src/test/java/com/cloudvault/OpenApiDocumentIT.java`, `…/config/OpenApiConfigTest.java` |
+| Frontend | `frontend/` (`src/api/schema.d.ts` is generated from the OpenAPI document) |
 | CI | `.github/workflows/ci.yml`, `.github/scripts/ci_report.py` |
 | Docs | `README.md`, `docs/PROJECT_SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/STATUS.md`, `docs/phases/` |
 
 ## Tests run
 
-The authoring sandbox has no JDK, Maven or Docker and cannot reach Maven Central, so nothing was
-run locally. Verification happened in GitHub Actions (workflow `CI`).
+The authoring sandbox has no JDK, Maven or Docker and cannot reach Maven Central, so the backend
+was not run locally; it was verified in GitHub Actions (workflow `CI`). The frontend toolchain
+(Node 22.22.3, npm 10.9.8) was run locally and again by CI.
 
-| Command (run by CI) | Commit | `CLOUDVAULT_TEST_DB` | Result |
+| Command | Where | Commit | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | `a466423` | `testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 252 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | `a466423` | `embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | 252 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `26bcfe8` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `26bcfe8` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `npm run check:api` | local, CI | `26bcfe8` | generated types match `openapi/cloudvault-v1.json` |
+| `npm run lint` | local, CI | `26bcfe8` | 0 warnings, 0 errors (oxlint 1.97.0, type-aware, 269 rules) |
+| `npm run typecheck` | local, CI | `26bcfe8` | no errors (TypeScript 5.9.3) |
+| `npm run test` | local, CI | `26bcfe8` | 7 files, 89 tests passed (Vitest 5.1.2, jsdom) |
+| `npm run build` | local, CI | `26bcfe8` | built; `dist/assets/index-*.js` 363 kB (114 kB gzip) |
 
-Reports are the `backend-test-report (<mode>)` check runs on the commit (testcontainers
-`150616472958`, embedded `150616407461`). To reproduce locally: `cd backend && mvn verify`
+Backend reports are the `backend-test-report (<mode>)` check runs on `26bcfe8` (testcontainers
+`150642502549`, embedded `150642142968`). To reproduce locally: `cd backend && mvn verify`
 (auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
-Redis tests are then skipped, so use Docker to reproduce the counts above.
+Redis tests are then skipped, so use Docker to reproduce the counts above. The frontend commands
+are run from `frontend/` after `npm install`.
 
 Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `MigrationIT` 13,
 `AuthIT` 15, `SecurityIT` 10, `FolderIT` 20 (13 tests, one of them parameterised over 7 names),
@@ -149,21 +169,46 @@ Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `Migration
 `LinkRateLimitIT` 1, `VersionIT` 7, `TrashIT` 9, `RetentionIT` 6, `QuotaInvariantIT` 2,
 `JobQueueIT` 16, `StorageReconciliationIT` 4, `ChecksumExtractionIT` 5, `QuotaRepairIT` 4,
 `AuditRollupIT` 4, `PeriodicJobsIT` 3, `SchedulingConfigIT` 1, `SchedulingEnabledIT` 1,
-`ContentTypesTest` 5 (unit).
+`ContentTypesTest` 5 (unit), `OpenApiConfigTest` 7 (unit), `OpenApiDocumentIT` 1.
 
-Commits of this phase: `eb3dbc1` (implementation, 45 files), `bd91adf` (one test method did not
-declare the checked exception `registerAndLogin` throws, so test compilation failed), `af3136a`
-(three tests asserted the wrong thing: the pruning test also aged the job that had only just
-finished, the "correct accounts" test seeded the rows without setting the quota counters, and the
-fake object store kept multipart uploads under a label instead of their storage-side id),
-`157e367` (added the scheduling test, which did not compile: `@TestPropertySource` cannot
-annotate a method and `IntervalTask.getInterval()` returns milliseconds), `a466423` (that test
-split into a disabled and an enabled class, reading `getIntervalDuration()`). Every commit before
-`a466423` was red and was fixed; see `git log`. The commit that updates this file changes
-documentation only.
+Frontend tests: `router.test.tsx` 16, `AuthProvider.test.tsx` 6, `client.test.ts` 10,
+`problem.test.ts` 17, `validation.test.ts` 20, `redirect.test.ts` 12, `format.test.ts` 8.
+
+Commits of this phase: `514d424` (corrected the merge note above), `9b29c08` (the OpenAPI export
+test and the CI artifact), `d9db349` (the report attaches a stale document), `ec017c8` (the test
+fails when the committed document is missing), `c08e6a8` (`OpenApiConfig`; its test did not
+compile because a chained call on the raw `Schema` type erases generics), `b469dfa` (typed
+locals), `251f142` (the model sorts `required`), `6403411` (the document), `1d427ec` (the
+frontend and its CI job), `26bcfe8` (any 2xx status, no-content responses). The commit that
+updates this file changes documentation only.
 
 ## Known bugs / risks
 
+- **The OpenAPI document names `200` for every success.** It lists `200` as the only success
+  status of all 34 operations, while the API answers `201` for registration and for creating a
+  folder, an upload session or a share, and `204` for sign-out, abort, revoke and the two deletes.
+  The handlers build a `ResponseEntity` and carry no `@ResponseStatus`, which is why springdoc
+  documents the default. The frontend client accepts any 2xx, so it is unaffected, but a consumer
+  that trusts the document is not. A `@ResponseStatus` matching the real status on each of those
+  nine handlers is the likely fix — it has not been tried, because the backend cannot be run in
+  the authoring sandbox — followed by committing the new export and running `npm run gen:api`.
+- **The frontend has not been run in a real browser by an agent.** It was exercised by the jsdom
+  tests and by the Vite dev server against a temporary stand-in for the API; the sandbox has no
+  browser. Browser end-to-end tests (Playwright) start in Phase 11.
+- **The frontend tests stand in for the API; they do not replace it.** `src/test/fakeApi.ts`
+  implements the authentication endpoints only. A change to the backend contract is caught by
+  `OpenApiDocumentIT`, not by the frontend tests.
+- **Two tabs that refresh at the same moment can still revoke the session** when the browser has
+  no Web Locks API (a non-secure origin other than `localhost`); the user signs in again.
+- **A request body is copied for a possible retry after a `401`.** For a very large body that
+  doubles the memory until the response arrives. Uploads go straight to object storage with a
+  presigned URL, so this affects JSON calls in practice.
+- **The drive page is a placeholder** ("My Drive", empty state). The file browser, uploads and
+  file actions are Phase 11.
+- **Accessibility is checked by tests and lint rules only.** Labels, descriptions, live regions,
+  the skip link and the meter are asserted; no screen-reader or automated accessibility audit has
+  been run, and the spinner is slowed rather than stopped under `prefers-reduced-motion`. Phase 13
+  owns the accessibility gate.
 - **Not run against the local Compose stack.** The application has only been exercised by CI
   against real PostgreSQL (container and embedded), S3Mock and Redis. The `dev` profile and
   `infra/docker-compose.yml` have not been started end to end by an agent.
@@ -299,47 +344,49 @@ documentation only.
   younger than `cloudvault.jobs.orphan-grace`.
 - A `file_versions` row stays immutable; the server's own checksum and detected content type live
   in `file_version_metadata`, one row per version.
+- `openapi/cloudvault-v1.json` is what the API serves: `OpenApiDocumentIT` fails on any
+  difference, and the frontend's generated types come from it. `OpenApiConfig` keeps the
+  `Problem` schema, the `default` problem response on every operation, every property of a
+  response-only schema as required, and the nullable properties in `NULLABLE_PROPERTIES`.
+- The frontend session rules (ADR-013): the access token is kept in memory and never written to
+  storage; a refresh is shared inside a tab and serialised across tabs; a rejected refresh cookie
+  ends the session and clears the query cache; sign-out tells the server before it ends the local
+  session.
 - Cursor strings are opaque to clients; the internal encoding may change, the behaviour may not.
 - Virtual root addressing (`root` path segment, `id: null`, name `My Drive`) and the PATCH rule that
   an omitted field is unchanged while an explicit `null` moves an item to the root.
 
 ## Next task
 
-Implement **Phase 10 — Frontend foundation** from `docs/phases/phase-10.md`: a React + TypeScript
-SPA in `frontend/` (the directory does not exist yet) that builds, lints and type-checks in CI,
-with routing, the app layout, a typed API client generated from or checked against the backend's
-OpenAPI document, and sign-in, registration, sign-out and expired-session handling that work end
-to end against the API. The access token stays in memory and is renewed through the `cv_refresh`
-cookie. Read `docs/PROJECT_SPEC.md` §6 (API contract), §9 (frontend pages) and §10, the "Try the
-API" section of `README.md`, and ADR-001 (bearer access token + HttpOnly refresh cookie), ADR-003
-(API conventions) and ADR-008 (what a client may assume about the Redis-backed features) first.
-Phase 10 adds a Node toolchain and a frontend job to `.github/workflows/ci.yml`; it does not change
-the backend contract. The exit gate is build/lint/type-check plus route smoke tests.
+Implement **Phase 11 — Drive UI & uploads** from `docs/phases/phase-11.md`: folder tree,
+breadcrumbs, grid/list views, sorting and cursor pagination against the API; an upload manager
+with per-file progress, pause, retry, resume and cancel whose state survives a refresh; rename,
+move and delete; downloads through authorised short-lived URLs; and an end-to-end test that covers
+upload, refresh-resume and download.
 
-## Acceptance criteria (Phase 9)
+Start from `frontend/src/features/drive/DrivePage.tsx` (a placeholder), the typed client in
+`frontend/src/api/` and the drive, upload and download endpoints in `docs/PROJECT_SPEC.md` §6 and
+`docs/ARCHITECTURE.md` §6–§8. Read ADR-007 (upload protocol), ADR-008 (what a client may assume
+about the Redis-backed features) and ADR-012/ADR-013 (frontend) first. The exit gate needs a
+browser end-to-end test. This sandbox has no browser and cannot install one (the Playwright CDN
+and the Debian mirrors are unreachable), and no JDK, so that test can only be run by CI: Phase 11
+adds Playwright and a CI job that starts the backend. The OpenAPI status-code gap listed above is
+a small backend fix that can be done at the start of the phase.
 
-- [x] BackgroundJob rows are claimed with `SELECT ... FOR UPDATE SKIP LOCKED`, leased, retried with
-      backoff and marked terminal — `JobQueueIT.aJobIsHandedToExactlyOneWorker`,
-      `JobQueueIT.twoWorkersPollingAtOnceNeverGetTheSameJob`,
-      `JobQueueIT.aFailedRunComesBackAfterABackoff`,
-      `JobQueueIT.theBackoffDoublesPerAttemptAndIsCapped`,
-      `JobQueueIT.aJobThatUsedUpItsAttemptsFailsForGood`,
-      `MigrationIT.jobConstraintsAreEnforced`.
-- [x] Workers heartbeat long jobs; a stale worker cannot finalise work it no longer owns —
-      `JobQueueIT.aHeartbeatKeepsALongRunningJob`,
-      `JobQueueIT.aWorkerWhoseLeaseExpiredCannotChangeAJobAnotherWorkerTookOver`,
-      `JobQueueIT.aLostLeaseEndsTheRunAndRecordsNothing`,
-      `StorageReconciliationIT.aLostLeaseStopsTheSweepBeforeAnythingIsDeleted`.
-- [x] Cleanup, orphan reconciliation, checksum/metadata extraction and quota repair jobs exist and
-      are idempotent — `StorageReconciliationIT`, `ChecksumExtractionIT`
-      (`runningTheJobAgainMeasuresNothingTwice`), `QuotaRepairIT`
-      (`runningTheJobAgainFindsNothingLeftToRepair`), `AuditRollupIT`
-      (`recomputingReplacesTheCountInsteadOfAddingToIt`), `PeriodicJobsIT`
-      (`uploadCleanupRunsAsAJob`, `trashPurgeRunsAsAJob`, `everyDueJobIsRunOncePerPoll`).
-- [x] Redis may hint or coordinate but is never the only record of pending work — the queue is a
-      PostgreSQL table and no job code touches Redis (ADR-011).
-- [x] Crash/restart and duplicate-execution tests pass —
-      `JobQueueIT.aJobThatWasRunningWhenTheProcessDiedIsRunAgain`,
-      `JobQueueIT.aJobWhoseWorkerDiedOnItsLastAttemptIsFailedInsteadOfLooping`,
-      `JobQueueIT.twoWorkersPollingAtOnceNeverGetTheSameJob`, and the idempotency tests above;
-      252 tests green in both CI database modes.
+## Acceptance criteria (Phase 10)
+
+- [x] A React + TypeScript SPA builds, lints and type-checks in CI — the `Frontend` job on
+      `26bcfe8` ran `check:api`, `lint`, `typecheck`, `test` and `build`, all green.
+- [x] Routing, the app layout and the typed API client are in place; the client is generated from
+      OpenAPI — `src/app/router.tsx`, `src/app/layout/`, `src/api/schema.d.ts` generated from
+      `openapi/cloudvault-v1.json` and checked by `npm run check:api`; `OpenApiDocumentIT` pins
+      the document to what the API serves.
+- [x] Sign-in, registration, sign-out and expired-session handling work end to end against the API
+      — `router.test.tsx` and `AuthProvider.test.tsx` run the real client, session handling and
+      pages against an in-memory stand-in for the authentication endpoints (ADR-012 records why
+      the network, and not the client, is what the tests replace).
+- [x] The access token is kept in memory and renewed through the refresh cookie — `src/api/client.ts`
+      and `AuthProvider.test.tsx` (nothing is written to storage; a rejected token is renewed and
+      the request retried; a rejected cookie ends the session) — ADR-013.
+- [x] Route smoke tests pass — 16 route tests in `src/app/router.test.tsx`; 89 frontend tests in
+      total.
