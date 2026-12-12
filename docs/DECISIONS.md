@@ -11,16 +11,21 @@ follows the latest **Accepted** ADR, not a stale prompt.
 | ADR-003 | API conventions: errors, pagination, strict JSON | Accepted | 2026-12-06 |
 | ADR-004 | Integration tests run against real PostgreSQL | Accepted | 2026-12-06 |
 | ADR-005 | Audit events from Phase 2/3 onwards | Accepted | 2026-12-06 |
+| ADR-006 | Object storage: S3 API adapter, S3Mock as the local store | Accepted | 2026-12-06 |
+| ADR-007 | Upload protocol: finalize-then-commit with quota reservations | Accepted | 2026-12-06 |
+| ADR-008 | Redis is disposable: generation-keyed listing cache, fail-open rate limiting | Accepted | 2026-12-06 |
+| ADR-009 | Share policy: read-only shares, hashed link tokens, live authorization | Accepted | 2026-12-06 |
+| ADR-010 | Versions, recycle bin and what counts toward quota | Accepted | 2026-12-06 |
 
 ### Decisions still open (record when the phase starts)
 
+The decisions on direct multipart (ADR-007), quota policy (ADR-007, ADR-010), Redis outage
+behaviour (ADR-008), share policy (ADR-009) and the recycle-bin window (ADR-010) are recorded.
+
 | Topic | Needed by | Prompt |
 |---|---|---|
-| Direct-to-object-storage multipart vs API-proxied streaming | Phase 4/5 | Prefer direct multipart when supported |
-| Quota policy: which bytes count; reservation accounting | Phase 5 | Count current versions; reserve on session creation |
-| Redis outage behaviour: fail closed vs degrade, per feature | Phase 6 | Rate limits and auth-sensitive paths fail closed; cache bypasses |
-| Share policy: token entropy, permissions, expiry, download limits | Phase 7 | — |
-| Object deletion and retention: recycle-bin window, orphan grace period | Phase 8/9 | — |
+| Orphan objects after a purge: grace period and reconciliation | Phase 9 | ADR-010 commits the rows first and deletes objects best effort |
+| An `EDIT` share level: a recipient uploads a version | undecided | ADR-010 keeps shares read-only |
 
 ---
 
@@ -222,3 +227,427 @@ unaudited.
 - Audit rows are written on the request path. Volume is low for metadata operations; Phase 13
   should revisit retention and archival.
 - `actor_id` is nullable with `ON DELETE SET NULL` so that history survives account deletion.
+
+---
+
+## ADR-006 — Object storage: S3 API adapter, S3Mock as the local store
+
+**Status:** Accepted · **Date:** 2026-12-06 · **Phase:** 4
+
+### Context
+
+Phase 4 asks for a `StorageProvider` with MinIO running locally and S3-compatible deployment. Two
+facts changed after the blueprint was written:
+
+- MinIO withdrew `minio/minio` and `minio/mc` from Docker Hub on 2026-09-11 (the repositories now
+  return 404), the quay.io copies require authentication, and the upstream repository is archived.
+  CI and new developer machines can no longer pull a MinIO image.
+- The blueprint's requirement is an object store behind an interface. Only the S3 protocol matters
+  to the application; the product of the store is opaque.
+
+### Decision
+
+- `StorageProvider` is the only storage abstraction. Its implementation `S3StorageProvider` uses the
+  **AWS SDK for Java v2** (`software.amazon.awssdk:s3`, pinned through the SDK BOM) and speaks plain
+  S3, so AWS S3, a self-hosted MinIO build, or any other S3-compatible service is a configuration
+  change (`cloudvault.storage.endpoint`, region, bucket, path-style).
+- **Local development and integration tests use Adobe S3Mock** (`adobe/s3mock:5.2.3`), an S3
+  emulator that implements the full multipart API and accepts presigned URLs. It replaces MinIO in
+  `infra/docker-compose.yml` and in the test suite. This is a deviation from the blueprint's
+  "MinIO locally" and is recorded here so it can be revisited.
+- Object keys are random (`objects/<uuid>`); a file name never appears in a key.
+- Presigned URLs are issued only by application code that has already authorised the caller, are
+  scoped to one object and one action, and carry the configured short TTL.
+- Credentials exist only in the `S3Client`/`S3Presigner` beans. A presigned URL contains the access
+  key id (inherent to SigV4) but never the secret key.
+- Bucket creation/verification runs at start-up. In `prod` a failure aborts start-up
+  (`required-at-startup: true`); in `dev`/`test` it is logged so the rest of the application can run.
+- Storage tests need Docker. Without it they are skipped with a clear assumption message instead of
+  failing, so `mvn verify` still works on machines without Docker.
+
+### Alternatives considered
+
+- **Keep MinIO.** Impossible to pull anonymously; pinning an unavailable image would break CI and
+  every new developer setup.
+- **MinIO Java SDK instead of the AWS SDK.** Same protocol, but the AWS SDK's presigner and
+  multipart model are the reference implementation the emulator is tested against, and the API has
+  been stable across versions.
+- **A filesystem-backed provider for tests.** Fast and Docker-free, but it would not exercise
+  presigned URLs, multipart uploads or the real S3 error model, so the exit gate would be untested.
+- **SeaweedFS or LocalStack as the local store.** Real S3-compatible servers, but larger and with
+  more moving parts; S3Mock is purpose-built for exactly these tests and is also usable as the
+  local development store.
+
+### Consequences
+
+- S3Mock does not validate presigned-URL signatures or expiry and does not implement bucket CORS.
+  Tests assert the URL's scope and `X-Amz-Expires` instead of relying on the server to reject a
+  stale URL. Browser-direct uploads in local development must be verified in Phase 11; the
+  API-proxied part upload is the fallback.
+- S3Mock keeps data in memory unless `COM_ADOBE_TESTING_S3MOCK_STORE_ROOT` is set, which the
+  Compose file does.
+- The storage tests add a container start to the integration suite and do not run on machines
+  without Docker.
+- Switching the local store again is a Compose/image change, not a code change.
+
+---
+
+## ADR-007 — Upload protocol: finalize-then-commit with quota reservations
+
+**Status:** Accepted · **Date:** 2026-12-06 · **Phase:** 5
+
+### Context
+
+Phase 5 needs resumable multipart uploads in which quota is never exceeded, completion is
+idempotent, the application never holds a whole file in memory, and a crash between object storage
+and PostgreSQL leaves something that can be repaired rather than a reservation held forever.
+
+### Decision
+
+- **A file row is created only when an upload completes.** An upload in progress is an
+  `upload_sessions` row, never a `files` row, so listings and search never show half-uploaded
+  files and `files.state` keeps its Phase 3 meaning.
+- **Quota is reserved, not spent, while an upload is in progress.** Creation reserves the declared
+  size in the same transaction as the session row; abort, expiry and failure release it;
+  completion turns it into `used_bytes`. Every change is one conditional `UPDATE`, and the database
+  constraint `used_bytes + reserved_bytes <= quota_bytes` is the backstop.
+- **Storage I/O happens outside database transactions.** A session is locked only to change its
+  state. The durable `FINALIZING` state means "the object is being, or has been, assembled"; a later
+  `complete` call, or the sweeper, finishes the job.
+- **Parts are idempotent by session and part number.** Re-sending a part replaces it in the store
+  and in `upload_parts` (`PRIMARY KEY (upload_session_id, part_number)`).
+- **The application never buffers a whole file.** A part sent through the API is streamed in 8 KiB
+  blocks to a temporary file that the store reads, with a hard limit of the expected part size;
+  parts may also go straight to the store through a presigned URL.
+- **Completion is idempotent.** A second `complete` returns the same file.
+- **Failure policy.** A transient storage error leaves the session untouched (`503`, retry). A
+  definitive failure — assembled size differs, declared SHA-256 does not match, the target folder is
+  gone, nothing was assembled — ends the session as `FAILED`, releases the reservation and deletes
+  the object. A mismatch that the client can fix (missing or wrong-sized parts) keeps the session
+  `ACTIVE`.
+- **Expiry is both lazy and scheduled.** Touching an expired session expires it
+  (`410 upload.expired`); `UploadMaintenanceService` sweeps abandoned sessions every
+  `sweep-interval` and finishes interrupted finalizations.
+- **Duplicate file names stay allowed** (Phase 3 behaviour): an upload never overwrites an existing
+  file. Uploading a new version of an existing file is Phase 8.
+
+### Alternatives considered
+
+- **Create the `files` row first, in `UPLOADING` state, and flip it to `ACTIVE` on completion.**
+  Makes "my uploads" a listing query, but half-uploaded files leak into every listing and search,
+  and a failed upload has to clean up a row users could already see.
+- **Reserve quota in application memory or Redis.** The reservation is lost on restart, which is
+  exactly when abandoned uploads need it most.
+- **Assemble inside one database transaction.** Holds row locks for the length of a network call
+  and leaves an ambiguous transaction after a crash; the two-phase approach with a durable
+  intermediate state is recoverable.
+- **Buffer each part in memory.** Simpler, but a 64 MiB part per concurrent request is not
+  acceptable.
+
+### Consequences
+
+- A crash between assembly and the metadata commit leaves a `FINALIZING` session; the sweeper
+  completes it, so the object is never orphaned silently.
+- `upload_parts` records only parts streamed through the API. For direct uploads the store's
+  `ListParts` is authoritative.
+- Verifying a declared whole-file checksum costs one streamed read of the object at completion, and
+  only when the client declared one.
+- Deleting a file does not reduce `used_bytes` yet: soft-deleted items keep their bytes until the
+  recycle bin and retention rules exist (Phase 8).
+
+
+## ADR-008 — Redis is disposable: generation-keyed listing cache, fail-open rate limiting
+
+**Status:** Accepted (2026-12-06, Phase 6)
+
+### Context
+
+PROJECT_SPEC §5 gives Redis key patterns: `cv:filemeta:{fileId}` for metadata, a worker lease
+`cv:job:{jobId}:lease` with a fencing token, idempotency `cv:idem:{userId}:{key}`, Pub/Sub for
+cache invalidation at-most-once, and no long-lived caching of authorisation decisions. Phase 6 has
+to deliver a metadata cache, rate limiting and upload coordination, and the phase exit gate
+requires documented, tested behaviour during a Redis outage.
+
+The read-heavy paths are not single files: they are listing and search pages assembled from many
+rows. The project also runs more than one backend instance in production (Phase 14), so an
+in-memory cache or limiter would be wrong, and Pub/Sub invalidation is at-most-once.
+
+### Decision
+
+- **PostgreSQL stays authoritative; Redis is disposable.** No feature fails because Redis is
+  unavailable, and no Redis key is the only copy of anything. Redis is excluded from the health
+  endpoint (`management.health.redis.enabled: false`), so readiness never depends on it.
+- **The listing cache is keyed by owner generation instead of `cv:filemeta:{fileId}`.** A page is
+  cached under `cv:cache:listing:{ownerId}:{generation}:{hash(scope, sort, order, limit, cursor)}`.
+  An owner's generation is bumped with `INCR cv:cache:gen:{ownerId}` after every folder or file
+  mutation and every completed upload, which makes all of that owner's pages unreachable in one
+  atomic step. The bump is deferred to after the transaction commits, and the generation is read
+  before the query, so a reader cannot cache pre-commit data under the new generation. An owner
+  without a counter is at generation 0, so the first bump is never a no-op.
+- **Entries always expire.** Every page has a short TTL (30 s by default), which is the bound on
+  staleness in the one case where a bump is lost: Redis failing at the moment a mutation commits.
+- **Rate limiting fails open.** The counter is a fixed window incremented by one Lua script that
+  also sets the expiry, keyed by scope, caller and window start. If Redis cannot be consulted the
+  request is allowed and a sampled warning is logged. The limiter is abuse control, not an
+  authorisation boundary. There is no in-memory fallback.
+- **Upload coordination keys are hints.** `cv:upload:{sessionId}:coord` and
+  `cv:upload:{sessionId}:progress` have a short TTL renewed on activity, are deleted when the
+  session ends, and are reconstructed by the next activity. `GET /api/v1/uploads/{id}` omits the
+  hint fields when they are missing.
+- **Nothing about authorisation is cached.** Ownership is checked against PostgreSQL on every
+  request, as before.
+
+### Alternatives considered
+
+- **Per-file cache with `DEL` on update (the literal spec key).** Correct for `GET /files/{id}`,
+  which this phase does not add, but a listing page depends on many rows. Invalidating pages would
+  need key scans or Pub/Sub, and a lost message leaves stale pages until the TTL.
+- **Pub/Sub invalidation.** At-most-once by design, so every instance must still treat the TTL as
+  the bound; it adds a second failure mode (a subscriber that stops) for no gain over a
+  generation counter that every instance reads from Redis itself.
+- **Fail closed for rate limiting.** A Redis outage would become a total API outage for a control
+  that only limits abuse. Sign-in still requires the correct password, and the limiter is not what
+  makes it safe.
+- **Sliding window or token bucket.** Smoother at the boundary, but more state and more script
+  complexity. A fixed window can admit up to twice the limit across a boundary, which is acceptable
+  for abuse control at these limits.
+- **Deferring invalidation to a background job.** Leaves a window in which every instance serves
+  the old data; the generation bump is immediate and atomic.
+
+### Consequences
+
+- `cv:filemeta:{fileId}` is not used. File metadata is read from PostgreSQL on every request; if a
+  per-file cache is needed later it must use the same generation scheme so one mechanism covers
+  both.
+- The worst case for stale listings is one TTL (30 s), and only when a mutation commits while Redis
+  is unavailable. The outage test proves the more common case: with Redis unreachable, listings
+  come from PostgreSQL and changes are visible at once.
+- Keys of superseded generations are never deleted; they expire. A user who mutates constantly can
+  hold a few generations' worth of pages for at most the TTL.
+- A caller can send up to twice the configured limit in a burst across a window boundary. Limits
+  are per user for authenticated calls and per remote address for anonymous ones; forwarded
+  headers are not trusted until the deployment is configured for it (Phase 14).
+- Every rate-limited response exposes the limit and the remaining budget, which helps legitimate
+  clients back off and gives an attacker the same information. Acceptable at these limits.
+- There is no account lockout. The `auth` scope (30 requests/min per remote address) is the only
+  brute-force throttle, and it fails open while Redis is down. Lockout or progressive delay belongs
+  in Phase 13 (hardening).
+- Phase 9 must follow the same rules for `cv:job:{jobId}:lease`: the job row in PostgreSQL is
+  authoritative, the lease is short-lived and carries a fencing token, and losing it only costs
+  throughput.
+
+## ADR-009 — Share policy: read-only shares, hashed link tokens, live authorization
+
+**Status:** Accepted (2026-12-06, Phase 7)
+
+### Context
+
+PROJECT_SPEC §3 defines `Share` (resource type and id, creator, optional recipient e-mail, optional
+token hash, permission, expiry, revocation), §4 requires that every file or folder operation
+verifies ownership or an explicit share permission server-side, and §5 forbids caching
+authorisation decisions for long periods. §15 asks for an ADR on share policy: link token entropy,
+permission levels, expiration defaults and download limits. §6 lists three share endpoints
+(`POST /api/v1/shares`, `GET /api/v1/shares/{token}`, `DELETE /api/v1/shares/{id}`), and the
+frontend needs a share dialog and a way to see what other people shared.
+
+The existing endpoints answer "not found" for anything the caller does not own. Phase 7 has to
+open exactly the read paths a share grants, and no others, and it must do so on a system where
+listing pages are cached (ADR-008).
+
+### Decision
+
+- **Two kinds of share, one row.** A share with a user stores the normalised recipient e-mail; a
+  link share stores only the SHA-256 of its token. A database constraint enforces that exactly one
+  of the two is present. The recipient does not need an account yet: the share becomes usable when
+  somebody registers with that address.
+- **Link tokens are 256 random bits** from `SecureRandom`, Base64URL without padding (43
+  characters). The raw token is returned once, in the create response, and never stored, logged or
+  audited; `RequestIdFilter` and the exception handler redact the token segment of the path.
+- **Two read-only permission levels.** `VIEW` covers the item's metadata and, for a folder, listing
+  what is inside it. `DOWNLOAD` adds fetching the content. No level grants a mutation: renaming,
+  moving, deleting, uploading into, sharing and revoking stay owner-only, and a recipient who has
+  no grant at all still gets `404 not_found` so ids cannot be probed. A `VIEW` recipient who tries
+  to download gets `403 share.download_not_allowed`.
+- **A folder share covers the folder and everything below it, live.** There is no snapshot and no
+  copied ACL: access is computed from the current tree on every request, so a file moved into a
+  shared folder becomes reachable, one moved out stops being reachable, and deleting the folder
+  ends the share. Revoking a share ends it at once.
+- **Expiry.** A share with a user never expires unless an expiry is given. A link expires after
+  `cloudvault.share.default-link-ttl` (7 days) unless an expiry is given. No share may live longer
+  than `cloudvault.share.max-ttl` (365 days), and an expiry in the past is rejected.
+- **Revocation is a timestamp, not a delete.** `DELETE /api/v1/shares/{id}` sets `revoked_at`; the
+  creator may revoke twice without error and the audit log records one event. Only the creator can
+  revoke; anyone else gets `404`.
+- **Link endpoints are public; everything else under `/api/v1/shares` is not.** `GET
+  /api/v1/shares/{token}` and the paths below it need no access token, because the token is the
+  credential. Unknown, malformed, revoked and expired tokens, and tokens whose item is deleted, all
+  answer `404 share.not_found` with the same body. Anonymous calls to these paths are rate limited
+  by remote address under a dedicated `share-link` policy.
+- **Authorisation is evaluated per request and never cached.** A folder listing or a search result
+  that can include shared items is read from PostgreSQL every time; only listings of the caller's
+  own drive stay cached. This amends ADR-008: search results are no longer cached.
+- **Endpoints beyond the spec's three.** `GET /api/v1/shares?resourceType=&resourceId=` (the shares
+  the caller created for one item, for the share dialog), `GET /api/v1/shares/received` ("shared
+  with me"), `GET /api/v1/shares/{token}/children`, `GET /api/v1/shares/{token}/download` and
+  `GET /api/v1/shares/{token}/files/{fileId}/download` (the folder-link case).
+- **Download limits:** none beyond rate limits in this phase.
+
+### Alternatives considered
+
+- **Public links that require sign-in.** Safer against a leaked link, but a link that only works
+  for existing users is not a link; the product journey is "share through a revocable, expiring
+  link".
+- **An `EDIT` level** (rename, replace content, upload into a shared folder). It needs a decision
+  on who owns a replacement version, what happens to quota, and what a recipient may delete;
+  Phase 8 introduces versions and can add it with its own ADR. Read-only shares keep the security
+  argument small: a share can only ever disclose.
+- **Snapshotting the subtree into share rows** (one row per descendant). Copies permissions that
+  then drift from the tree, and every move or delete has to rewrite them.
+- **Caching the "may this user see this item" answer in Redis** for a few seconds. The spec forbids
+  long-lived caching of authorisation and a revocation has to take effect immediately; the
+  database query is cheap and indexed.
+- **Keeping search cached and adding shares to it lazily.** A revoked share would keep leaking an
+  item's name for up to the TTL. Losing the search cache costs one indexed query per search.
+- **Slow KDF for link tokens.** Tokens are 256 random bits, not passwords; SHA-256 is enough to
+  make a leaked database useless for opening links.
+- **A download counter per link.** Useful for abuse detection, but it needs storage that survives
+  restarts and a policy for what happens at the limit; deferred to Phase 13.
+
+### Consequences
+
+- A share never lets a recipient change or re-share the owner's data, which keeps the permission
+  matrix small enough to test exhaustively (`SharePermissionMatrixIT`).
+- Link tokens are bearer capabilities: anyone who obtains one has the permission it carries until
+  it expires or is revoked. They travel in URLs, so the redaction in the logs matters, and referrer
+  headers are a residual leak path the frontend must avoid (Phase 12).
+- `cv:filemeta`-style caching of file metadata is still not used; `GET /api/v1/files/{id}` does not
+  exist yet. When it does, it must not be served from a cache that outlives a revocation.
+- Search is no longer cached. Listing pages of the caller's own drive are unaffected.
+- Shares on a soft-deleted item stay in the table and become usable again if the item is restored
+  from the recycle bin in Phase 8. That is the intended behaviour, but Phase 8 must decide what
+  happens to shares on an item that is purged for good (the row has no foreign key to clean it up).
+- An expiry is checked against the server clock; a link created just before an expiry boundary can
+  be rejected as expired by the time it is opened. Clients should treat `share.not_found` as final.
+
+## ADR-010 — Versions, recycle bin and what counts toward quota
+
+**Status:** Accepted (2026-12-06, Phase 8)
+
+### Context
+
+PROJECT_SPEC §3 defines `FileVersion` (file id, version number, unique object key, size, checksum,
+content type, created at; unique per file and version number). §4 requires staged deletion — "mark
+metadata deleted, then asynchronously remove objects after retention/undo policy". §6 lists
+`GET /api/v1/files/{id}/versions` and `POST /api/v1/files/{id}/versions/{versionId}/restore`. §10
+makes "immutable version objects, restore, soft delete/retention" the scope of Phase 8, with the exit
+gate "restore test and quota accounting invariant". §15 asks for decisions on quota policy ("count
+current versions only or all retained versions") and on object deletion and retention ("immediate
+vs recycle-bin retention; orphan cleanup grace period").
+
+Until now every completed upload created a new file with version 1, a soft-deleted item was
+invisible forever (no restore, no purge), and `used_bytes` only ever grew. ADR-009 left two
+questions for this phase: what happens to shares when an item is restored, and what happens to them
+when it is purged.
+
+### Decision
+
+**Versions**
+
+- A new version is uploaded through the existing upload pipeline: `POST /api/v1/uploads` accepts an
+  optional `fileId`. With `fileId` the session targets that file — owned by the caller, not deleted
+  — instead of a folder. `folderId` must then be omitted and `fileName` is optional and ignored,
+  because a new version never renames or moves the file. Reservation, parts, completion and
+  idempotency are unchanged.
+- Completion writes one new `file_versions` row with `version_number = max + 1` and moves
+  `files.current_version_id` to it, under the per-owner tree lock the commit already takes. The
+  unique `(file_id, version_number)` index is the backstop.
+- A version row is immutable: it is inserted once and removed only together with its file. A
+  database trigger rejects `UPDATE` on `file_versions`, so the invariant does not depend on
+  application code.
+- Restoring a version moves the pointer back. It does not copy the object and does not create a new
+  version number, so history stays the list of versions that were uploaded and the current version
+  number may move backwards. Restoring the version that is already current is a no-op.
+- `GET /api/v1/files/{id}/versions` is readable by the owner and by anyone who holds an active
+  share on the file or on a folder above it; it is keyset-paginated, newest first. Restore is
+  owner-only; anybody else gets `404`.
+
+**Recycle bin**
+
+- `DELETE /api/v1/files/{id}` and `DELETE /api/v1/folders/{id}` keep their meaning: the item moves
+  to the recycle bin. It stays there for `cloudvault.retention.trash-ttl` (30 days by default) and
+  is then purged by a scheduled sweep every `cloudvault.retention.sweep-interval` (1 hour by
+  default).
+- `GET /api/v1/trash` lists what the caller deleted, newest first. An item is listed only when the
+  folder containing it is not itself in the bin, so a deleted folder appears once rather than once
+  per descendant. Each entry carries `purgeAt`.
+- `POST /api/v1/files/{id}/restore` and `POST /api/v1/folders/{id}/restore` are owner-only.
+  Restoring a folder restores its whole subtree. A restore fails with `409 restore.parent_deleted`
+  when the containing folder is in the bin, and with `409 folder.name.duplicate` when a live
+  sibling has taken the folder's name. Restoring something that is not in the caller's bin is
+  `404`, like every other "not yours, not there" answer.
+- Two folders inside one subtree can only collide when both were deleted, one after the other, with
+  the same name. The first one restored wins and the other stays in the bin, where it can be
+  restored once the first has been renamed; the alternative, failing the whole restore, would
+  leave the parent unrestorable and its children unreachable.
+- Purge deletes the rows in one transaction per item and removes the objects afterwards, best
+  effort. Metadata goes first on purpose: a failed object deletion leaves an orphan that the
+  Phase 9 reconciliation job can reclaim, whereas a row without its object would be a broken file.
+  An item whose transaction fails is skipped and retried on the next run.
+- Purging an item removes its share rows. It also ends the uploads that pointed at it: a session
+  that still holds a reservation is expired and its reservation released, the completed session that
+  created the item is deleted (its row would keep the file from going), and a session that had
+  already ended is only detached from the item. Foreign keys are why none of the three can be left
+  pointing at a row that is gone.
+- There is no "empty the bin now" endpoint and no way to delete a single version in this phase.
+
+**Shares** — A share on a soft-deleted item is inactive, as since Phase 7. Restoring the item makes
+its still-active shares work again, because authorisation is computed from the current rows; a
+share that was revoked or has expired stays dead. Purging the item deletes its shares.
+
+**Quota**
+
+- `used_bytes` counts every version of every file the user still has, including files in the
+  recycle bin: `used_bytes = Σ file_versions.size_bytes` over the user's files. Reservations are
+  unchanged. The invariant is stated once and checked by a test that runs the whole sequence of
+  operations and compares the counters with the rows.
+- Therefore uploading a version adds its size, restoring an older version changes nothing, moving
+  an item to the bin or back changes nothing, and purge subtracts the sizes of the versions it
+  removes. The invariant is one equality that a test checks after every operation.
+- Deleting a file does not free quota; the bytes are released when the retention window ends.
+
+### Alternatives considered
+
+- **Count only the current version of live files.** A delete would free space at once, which looks
+  generous, but every delete, restore, version upload and version restore would have to adjust
+  `used_bytes`, a restore could fail for lack of quota, and the bin would hold bytes nobody pays
+  for. Counting what is actually stored is simpler to prove and matches existing behaviour:
+  soft-deleted items have always kept their bytes.
+- **Count live files' versions but not the recycle bin.** Makes "delete" free quota immediately
+  while the bytes are still stored for 30 days, and makes restore conditional on quota.
+- **Restore by copying the old version into a new version** (linear history). It costs an object
+  copy or a duplicate row and makes version numbers diverge from uploads; moving the pointer is
+  enough to "make this the current content".
+- **Purge objects before the rows.** A failed transaction would leave a restorable row whose object
+  is gone.
+- **Restore only what was deleted together with the folder.** Needs a deletion-batch id on every
+  row; restoring the whole subtree is predictable and is what "restore folder" is expected to do.
+- **Immediate hard delete behind `DELETE`.** Loses the undo window §4 asks for.
+- **An `EDIT` share level** (a recipient uploads a new version). Still open: it needs a rule for who
+  owns and pays for a version a recipient uploaded, and for what a recipient may delete. Shares
+  stay read-only.
+
+### Consequences
+
+- Storage cost and quota stay in step: the recycle bin is a grace period, not free space. A user
+  who needs space immediately cannot get it until purge; an "empty bin" action can be added later
+  without changing the accounting.
+- Old versions count. There is no way to drop one version and keep the rest; the file must be
+  purged.
+- `file_versions` can no longer be corrected in place by a migration; a fix is a new row or a
+  delete and reinsert.
+- The purge sweep is the first scheduled task that deletes user data. It works on trash roots only,
+  re-checks each item under the owner's tree lock and commits one item at a time, so several
+  instances can run it and a concurrent restore always wins.
+- Purge leaves `FILE_PURGED` / `FOLDER_PURGED` audit events. A session that was still live when
+  its target was purged stays in the table as an expired session without a target, so its
+  `UPLOAD_EXPIRED` event and its state still make sense together.

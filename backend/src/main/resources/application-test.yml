@@ -2,6 +2,21 @@
 spring:
   jpa:
     show-sql: false
+  datasource:
+    hikari:
+      # Every test class that overrides properties gets its own application context, and Spring's
+      # context cache keeps all of them alive for the whole run. A small pool per context keeps
+      # the total far below the server's connection limit (100 by default in the container).
+      maximum-pool-size: 3
+      minimum-idle: 1
+  data:
+    redis:
+      # A dedicated database so a test run never touches a developer's Redis.
+      database: 1
+      # The production command timeout is 500 ms so that a slow Redis fails open quickly. A shared
+      # CI runner can stall a command for longer than that, which would let a request through the
+      # limiter and break a test that expects 429; the tests use a more generous timeout.
+      timeout: 2s
 
 management:
   endpoint:
@@ -24,3 +39,28 @@ cloudvault:
         - http://localhost:5173
   quota:
     default-bytes: 1048576
+  storage:
+    # Credentials understood by the S3 emulator (adobe/s3mock) used in tests.
+    access-key: foo
+    secret-key: bar
+    bucket: cloudvault-test
+    required-at-startup: false
+  cache:
+    # Enabled only by the tests that exercise it, so the rest of the suite never touches Redis.
+    enabled: false
+  rate-limit:
+    enabled: false
+  upload:
+    coordination-enabled: false
+    # The 5 MiB S3 minimum for non-final parts is kept; everything else is small so tests stay fast.
+    default-chunk-size: 5242880
+    min-chunk-size: 5242880
+    max-chunk-size: 8388608
+    max-file-size: 67108864
+    max-active-per-user: 2
+    session-ttl: 1h
+    # The sweeper is invoked directly by the tests that need it.
+    sweep-interval: 1h
+  retention:
+    # The purge sweep is invoked directly by the tests that need it.
+    sweep-interval: 1h

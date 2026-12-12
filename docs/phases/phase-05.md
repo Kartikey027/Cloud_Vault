@@ -1,6 +1,6 @@
 # Phase 5 — Upload sessions
 
-**Status:** not started  
+**Status:** complete (2026-12-06)  
 **Depends on:** Phase 4  
 **Scope (PROJECT_SPEC §10):** Create/resume/parts/complete/abort, quota reservations, checksums  
 **Exit gate:** Retry/resume/duplicate completion tests; no whole-file buffering

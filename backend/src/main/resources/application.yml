@@ -23,6 +23,16 @@ spring:
     enabled: true
     locations: classpath:db/migration
     validate-on-migrate: true
+  data:
+    redis:
+      host: ${CLOUDVAULT_REDIS_HOST:localhost}
+      port: ${CLOUDVAULT_REDIS_PORT:6379}
+      password: ${CLOUDVAULT_REDIS_PASSWORD:}
+      database: ${CLOUDVAULT_REDIS_DATABASE:0}
+      # Redis only holds cache, rate-limit counters and hints, so a slow or missing Redis must
+      # never hold a request for long: fail fast and degrade.
+      timeout: ${CLOUDVAULT_REDIS_TIMEOUT:500ms}
+      connect-timeout: ${CLOUDVAULT_REDIS_CONNECT_TIMEOUT:500ms}
 
 server:
   shutdown: graceful
@@ -35,6 +45,10 @@ management:
     web:
       exposure:
         include: health,info
+  health:
+    redis:
+      # The application degrades gracefully without Redis, so Redis must not decide readiness.
+      enabled: false
   endpoint:
     health:
       probes:
@@ -83,3 +97,60 @@ cloudvault:
     max-page-size: 200
     max-name-length: 255
     max-search-length: 200
+  storage:
+    # Empty endpoint means AWS S3 (endpoints are derived from the region).
+    endpoint: ${CLOUDVAULT_STORAGE_ENDPOINT:http://localhost:9090}
+    # Address browsers use for presigned URLs; defaults to `endpoint`.
+    public-endpoint: ${CLOUDVAULT_STORAGE_PUBLIC_ENDPOINT:}
+    region: ${CLOUDVAULT_STORAGE_REGION:us-east-1}
+    bucket: ${CLOUDVAULT_STORAGE_BUCKET:cloudvault}
+    access-key: ${CLOUDVAULT_STORAGE_ACCESS_KEY:minioadmin}
+    secret-key: ${CLOUDVAULT_STORAGE_SECRET_KEY:minioadmin}
+    path-style: ${CLOUDVAULT_STORAGE_PATH_STYLE:true}
+    auto-create-bucket: ${CLOUDVAULT_STORAGE_AUTO_CREATE_BUCKET:true}
+    # Production must fail fast when the bucket cannot be created or reached.
+    required-at-startup: ${CLOUDVAULT_STORAGE_REQUIRED_AT_STARTUP:false}
+    presign-ttl: ${CLOUDVAULT_STORAGE_PRESIGN_TTL:5m}
+  upload:
+    default-chunk-size: ${CLOUDVAULT_UPLOAD_DEFAULT_CHUNK_SIZE:8388608}
+    min-chunk-size: ${CLOUDVAULT_UPLOAD_MIN_CHUNK_SIZE:5242880}
+    max-chunk-size: ${CLOUDVAULT_UPLOAD_MAX_CHUNK_SIZE:67108864}
+    max-parts: 10000
+    max-file-size: ${CLOUDVAULT_UPLOAD_MAX_FILE_SIZE:5368709120}
+    session-ttl: ${CLOUDVAULT_UPLOAD_SESSION_TTL:24h}
+    max-active-per-user: ${CLOUDVAULT_UPLOAD_MAX_ACTIVE:10}
+    part-presign-ttl: ${CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL:15m}
+    sweep-interval: ${CLOUDVAULT_UPLOAD_SWEEP_INTERVAL:5m}
+    default-content-type: application/octet-stream
+    # Ephemeral upload hints (Phase 6); nothing depends on them.
+    coordination-enabled: ${CLOUDVAULT_UPLOAD_COORDINATION_ENABLED:true}
+    coordination-ttl: ${CLOUDVAULT_UPLOAD_COORDINATION_TTL:10m}
+  cache:
+    enabled: ${CLOUDVAULT_CACHE_ENABLED:true}
+    listing-ttl: ${CLOUDVAULT_CACHE_LISTING_TTL:30s}
+  rate-limit:
+    enabled: ${CLOUDVAULT_RATE_LIMIT_ENABLED:true}
+    api:
+      limit: ${CLOUDVAULT_RATE_LIMIT_API:600}
+      window: ${CLOUDVAULT_RATE_LIMIT_API_WINDOW:1m}
+    auth:
+      limit: ${CLOUDVAULT_RATE_LIMIT_AUTH:30}
+      window: ${CLOUDVAULT_RATE_LIMIT_AUTH_WINDOW:1m}
+    upload:
+      limit: ${CLOUDVAULT_RATE_LIMIT_UPLOAD:120}
+      window: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_WINDOW:1m}
+    upload-part:
+      limit: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART:1200}
+      window: ${CLOUDVAULT_RATE_LIMIT_UPLOAD_PART_WINDOW:1m}
+    # The public link endpoints are called without a token, so they are counted by address.
+    share-link:
+      limit: ${CLOUDVAULT_RATE_LIMIT_SHARE_LINK:120}
+      window: ${CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW:1m}
+  share:
+    default-link-ttl: ${CLOUDVAULT_SHARE_DEFAULT_LINK_TTL:7d}
+    max-ttl: ${CLOUDVAULT_SHARE_MAX_TTL:365d}
+  retention:
+    # How long a soft-deleted item stays restorable before it is purged for good.
+    trash-ttl: ${CLOUDVAULT_RETENTION_TRASH_TTL:30d}
+    sweep-interval: ${CLOUDVAULT_RETENTION_SWEEP_INTERVAL:1h}
+    batch-size: ${CLOUDVAULT_RETENTION_BATCH_SIZE:200}

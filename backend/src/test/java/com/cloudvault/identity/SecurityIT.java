@@ -1,6 +1,7 @@
 package com.cloudvault.identity;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -13,6 +14,7 @@ import com.cloudvault.config.JwtConfig;
 import com.cloudvault.support.AbstractIntegrationTest;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -60,7 +62,9 @@ class SecurityIT extends AbstractIntegrationTest {
     int checked = 0;
     for (Map.Entry<String, Object> pathEntry : paths.entrySet()) {
       String path = pathEntry.getKey();
-      if (PUBLIC_PATHS.contains(path)) {
+      // A share link carries its own credential: those routes are public by design (Phase 7)
+      // and are checked separately below.
+      if (PUBLIC_PATHS.contains(path) || path.contains("{token}")) {
         continue;
       }
       Map<String, Object> operations = (Map<String, Object>) pathEntry.getValue();
@@ -82,6 +86,29 @@ class SecurityIT extends AbstractIntegrationTest {
       }
     }
     assertThat(checked).isGreaterThan(0);
+  }
+
+  @Test
+  void shareLinkEndpointsArePublicButEveryDeadLinkLooksTheSame() throws Exception {
+    List<String> linkPaths = List.of(
+        "/api/v1/shares/{token}",
+        "/api/v1/shares/{token}/children",
+        "/api/v1/shares/{token}/download",
+        "/api/v1/shares/{token}/files/{fileId}/download");
+    for (String path : linkPaths) {
+      String uri = path.replaceAll("\\{[^}]+}", UUID.randomUUID().toString());
+      mvc.perform(get(uri))
+          .andExpect(status().isNotFound())
+          .andExpect(jsonPath("$.code").value("share.not_found"));
+    }
+
+    // Everything else under the same prefix needs an access token.
+    mvc.perform(get("/api/v1/shares/received")).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/v1/shares")
+            .param("resourceType", "FILE")
+            .param("resourceId", UUID.randomUUID().toString()))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(delete("/api/v1/shares/" + UUID.randomUUID())).andExpect(status().isUnauthorized());
   }
 
   @Test

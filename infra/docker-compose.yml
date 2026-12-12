@@ -2,9 +2,8 @@
 #
 #   docker compose -f infra/docker-compose.yml up -d
 #
-# Only the services required by the current phase are defined here. MinIO is
-# added in Phase 4 (object storage adapter) and the backend/frontend images in
-# Phase 14 (deployment).
+# Only the services required by the current phase are defined here. The
+# backend/frontend images are added in Phase 14 (deployment).
 name: cloudvault
 
 services:
@@ -29,8 +28,8 @@ services:
     restart: unless-stopped
 
   redis:
-    # Redis holds only disposable coordination state (Phase 6 onwards), so
-    # persistence is disabled for local development.
+    # Redis holds only disposable state (listing cache, rate-limit counters,
+    # upload hints), so persistence is disabled for local development.
     image: redis:7-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
@@ -42,5 +41,27 @@ services:
       retries: 10
     restart: unless-stopped
 
+  s3mock:
+    # S3-compatible object store for local development and tests.
+    # MinIO's Docker images were withdrawn in September 2026; see ADR-006 in
+    # docs/DECISIONS.md. The backend only speaks the S3 API, so any other
+    # S3-compatible service can replace this one through CLOUDVAULT_STORAGE_ENDPOINT.
+    image: adobe/s3mock:5.2.3
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_ROOT: /s3mockroot
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ${CLOUDVAULT_STORAGE_BUCKET:-cloudvault}
+    ports:
+      - "${S3_PORT:-9090}:9090"
+    volumes:
+      - s3-data:/s3mockroot
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/favicon.ico"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
 volumes:
   postgres-data:
+  s3-data:

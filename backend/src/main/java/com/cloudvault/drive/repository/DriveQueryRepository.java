@@ -72,6 +72,22 @@ public class DriveQueryRepository {
       )
       """;
 
+  // Folders shared with one user, plus everything below them (Phase 7, ADR-009).
+  private static final String SHARED_FOLDERS = """
+      WITH RECURSIVE shared_folders AS (
+          SELECT f.id FROM folders f
+              JOIN shares s ON s.resource_type = 'FOLDER' AND s.resource_id = f.id
+              WHERE s.recipient_email = ?
+                AND s.revoked_at IS NULL
+                AND (s.expires_at IS NULL OR s.expires_at > ?)
+                AND f.deleted_at IS NULL
+          UNION
+          SELECT f.id FROM folders f
+              JOIN shared_folders sf ON f.parent_id = sf.id
+              WHERE f.deleted_at IS NULL
+      )
+      """;
+
   private static final ResultSetExtractor<Object> IGNORE_RESULT = resultSet -> null;
 
   private final JdbcTemplate jdbc;
@@ -187,6 +203,70 @@ public class DriveQueryRepository {
       parameters.add(after.id());
     }
 
+    String orderColumn =
+        sort == SortField.NAME ? "normalized_name COLLATE \"C\"" : "created_at";
+    sql.append(" ORDER BY ").append(orderColumn).append(' ').append(direction)
+        .append(", id ").append(direction)
+        .append(" LIMIT ?");
+    parameters.add(limit);
+
+    return jdbc.query(sql.toString(), (resultSet, rowNumber) -> mapRow(resultSet, folders),
+        parameters.toArray());
+  }
+
+  /**
+   * Search across the caller's own items and everything currently shared with them. Shares are
+   * evaluated against {@code now} on every call and the result is never cached, so revoking a
+   * share removes the item from the next search (ADR-009).
+   */
+  public List<DriveRow> listAccessible(
+      UUID ownerId,
+      String recipientEmail,
+      boolean folders,
+      String searchPattern,
+      SortField sort,
+      SortOrder order,
+      PageCursor after,
+      int limit,
+      Instant now) {
+    String direction = order == SortOrder.ASC ? "ASC" : "DESC";
+    String comparator = order == SortOrder.ASC ? ">" : "<";
+    OffsetDateTime nowTimestamp = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
+
+    StringBuilder sql = new StringBuilder(SHARED_FOLDERS)
+        .append("SELECT ").append(folders ? FOLDER_PROJECTION : FILE_PROJECTION)
+        .append(" FROM ").append(folders ? FOLDER : FILE)
+        .append(" WHERE deleted_at IS NULL AND normalized_name LIKE ? ESCAPE '\\'");
+    List<Object> parameters = new ArrayList<>();
+    parameters.add(recipientEmail);
+    parameters.add(nowTimestamp);
+    parameters.add(searchPattern);
+    if (folders) {
+      sql.append(" AND (owner_id = ?::uuid OR id IN (SELECT id FROM shared_folders))");
+      parameters.add(ownerId);
+    } else {
+      sql.append(" AND (owner_id = ?::uuid OR folder_id IN (SELECT id FROM shared_folders)"
+          + " OR id IN (SELECT resource_id FROM shares WHERE resource_type = 'FILE'"
+          + " AND recipient_email = ? AND revoked_at IS NULL"
+          + " AND (expires_at IS NULL OR expires_at > ?)))");
+      parameters.add(ownerId);
+      parameters.add(recipientEmail);
+      parameters.add(nowTimestamp);
+    }
+    if (after != null) {
+      if (sort == SortField.NAME) {
+        sql.append(" AND (normalized_name COLLATE \"C\", id) ")
+            .append(comparator)
+            .append(" (?::text COLLATE \"C\", ?::uuid)");
+        parameters.add(after.key());
+      } else {
+        sql.append(" AND (created_at, id) ")
+            .append(comparator)
+            .append(" (?::timestamptz, ?::uuid)");
+        parameters.add(OffsetDateTime.ofInstant(Instant.parse(after.key()), ZoneOffset.UTC));
+      }
+      parameters.add(after.id());
+    }
     String orderColumn =
         sort == SortField.NAME ? "normalized_name COLLATE \"C\"" : "created_at";
     sql.append(" ORDER BY ").append(orderColumn).append(' ').append(direction)

@@ -24,6 +24,8 @@
     <embedded-postgres.version>2.2.2</embedded-postgres.version>
     <!-- PostgreSQL 18 binaries for the Docker-free integration test mode. -->
     <embedded-postgres-binaries.version>18.7.0</embedded-postgres-binaries.version>
+    <!-- S3 client used by the storage adapter (Phase 4). -->
+    <awssdk.version>2.59.16</awssdk.version>
   </properties>
 
   <dependencyManagement>
@@ -32,6 +34,13 @@
         <groupId>io.zonky.test.postgres</groupId>
         <artifactId>embedded-postgres-binaries-bom</artifactId>
         <version>${embedded-postgres-binaries.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>software.amazon.awssdk</groupId>
+        <artifactId>bom</artifactId>
+        <version>${awssdk.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -89,6 +98,24 @@
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
       <scope>runtime</scope>
+    </dependency>
+
+    <!-- Redis (Phase 6): metadata cache, rate limiting, ephemeral upload coordination.
+         Nothing authoritative is stored here; PostgreSQL remains the source of truth. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-redis</artifactId>
+    </dependency>
+
+    <!-- Object storage (Phase 4): plain S3 API, so MinIO, S3Mock, AWS S3 and
+         any other S3-compatible service are interchangeable behind StorageProvider. -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>s3</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>apache-client</artifactId>
     </dependency>
 
     <!-- Operations and documentation -->

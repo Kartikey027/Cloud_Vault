@@ -1,6 +1,6 @@
 # Phase 8 — Versions & recycle bin
 
-**Status:** not started  
+**Status:** complete (2026-12-06)  
 **Depends on:** Phase 7  
 **Scope (PROJECT_SPEC §10):** Immutable version objects, restore, soft delete/retention  
 **Exit gate:** Restore test and quota accounting invariant

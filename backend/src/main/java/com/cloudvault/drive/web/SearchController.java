@@ -35,8 +35,10 @@ public class SearchController {
       @RequestParam(name = "cursor", required = false) String cursor,
       @RequestParam(name = "sort", required = false) String sort,
       @RequestParam(name = "order", required = false) String order) {
+    AuthenticatedUser caller = AuthenticatedUser.require(user);
     return listingService.search(
-        AuthenticatedUser.require(user).id(),
+        caller.id(),
+        caller.email(),
         query,
         SearchType.parseParameter(type),
         PageRequest.of(limit, cursor, sort, order, properties.drive()));

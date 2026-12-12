@@ -16,6 +16,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -24,6 +25,14 @@ import xml.etree.ElementTree as ET
 MAX_TEXT = 60_000
 MAX_SUMMARY = 60_000
 MAX_DETAIL = 4_000
+
+
+def head_tail(text: str, head: int = 2_600, tail: int = 1_400) -> str:
+    """Shortens a long message while keeping both ends; "Caused by" is usually near the end."""
+    text = text.strip()
+    if len(text) <= head + tail:
+        return text
+    return f"{text[:head]}\n... {len(text) - head - tail} characters omitted ...\n{text[-tail:]}"
 
 
 def parse_args() -> argparse.Namespace:
@@ -70,8 +79,8 @@ def collect_tests(reports_dir: str) -> tuple[dict[str, int], list[dict[str, str]
                     {
                         "test": f'{case.get("classname", "?")}.{case.get("name", "?")}',
                         "kind": kind,
-                        "message": (node.get("message") or "").strip()[:MAX_DETAIL],
-                        "details": (node.text or "").strip()[:MAX_DETAIL],
+                        "message": head_tail(node.get("message") or "")[:MAX_DETAIL],
+                        "details": head_tail(node.text or "")[:MAX_DETAIL],
                     }
                 )
     return totals, failures
@@ -86,6 +95,65 @@ def maven_error_lines(log: str) -> list[str]:
             seen.add(stripped)
             lines.append(stripped)
     return lines
+
+
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+REQUEST_ID = re.compile(r"\[cloudvault,[^\]]*\]")
+# A line that starts a new log record or a new Maven/surefire event.
+NEW_EVENT = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[T ]|\[(INFO|WARNING|ERROR|DEBUG)\]|Tests run:|Running |\s*$)"
+)
+# A line that continues an exception: an indented frame, "Caused by:", or a qualified class name
+# followed by a colon. The exact layout differs between logback, Maven and the test frameworks, so
+# the rule is deliberately structural rather than tied to one stack-trace format.
+CONTINUATION = re.compile(
+    r"^(?:\s+\S|[A-Za-z_$][\w$]*(?:\.[\w$]+)+.*?:|Caused by:|Suppressed:|\+ "
+    r"|\[CIRCULAR REFERENCE\])"
+)
+
+
+def block_rank(block: str) -> int:
+    """0 for startup failures and exceptions with a cause, 1 for request errors, 2 for the rest,
+    3 for warnings."""
+    if "Application run failed" in block or "Caused by:" in block:
+        return 0
+    if re.search(r"(?:^|\s)WARN\s", block):
+        return 3
+    return 1 if re.search(r"\[cloudvault,[0-9a-f-]{8,}\]", block) else 2
+
+
+def server_error_blocks(log: str, max_blocks: int = 12, max_lines: int = 60) -> list[str]:
+    """Application ERROR and WARN records with their exceptions, de-duplicated by first line."""
+    lines = [ANSI.sub("", line).rstrip() for line in log.splitlines()]
+    blocks: list[str] = []
+    seen: set[str] = set()
+    index = 0
+    while index < len(lines) and len(blocks) < 5 * max_blocks:
+        line = lines[index]
+        # Application log lines are "<timestamp> ERROR [cloudvault,<requestId>] ..."; Maven's
+        # own "[ERROR] ..." lines do not match, because "ERROR" is not at a word start.
+        if not re.search(r"(?:^|\s)(ERROR|FATAL|WARN)\s", line) or NEW_EVENT.match(line) is None:
+            index += 1
+            continue
+        # Framework warnings are noise; keep only the application's own.
+        if re.search(r"(?:^|\s)WARN\s", line) and ".cloudvault." not in line:
+            index += 1
+            continue
+        block = [line]
+        index += 1
+        while index < len(lines) and len(block) < max_lines:
+            following = lines[index]
+            if NEW_EVENT.match(following) or not CONTINUATION.match(following):
+                break
+            block.append(following)
+            index += 1
+        key = REQUEST_ID.sub("[cloudvault]", block[0])
+        if key in seen:
+            continue
+        seen.add(key)
+        blocks.append("\n".join(block))
+    blocks.sort(key=block_rank)
+    return blocks[:max_blocks]
 
 
 def truncate(text: str, limit: int) -> str:
@@ -121,6 +189,11 @@ def build_report(
                 parts.append("```\n" + failure["message"] + "\n```\n")
             if failure["details"]:
                 parts.append("```\n" + failure["details"] + "\n```\n")
+    server_errors = server_error_blocks(log) if not passed else []
+    if server_errors:
+        parts.append("## Server-side errors\n")
+        for block in server_errors:
+            parts.append("```\n" + block + "\n```\n")
     errors = maven_error_lines(log)
     if not passed and errors:
         parts.append("## Maven error lines\n")

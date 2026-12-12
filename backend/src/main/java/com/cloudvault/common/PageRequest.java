@@ -18,6 +18,20 @@ public record PageRequest(int limit, SortField sort, SortOrder order, PageCursor
         cursor == null || cursor.isBlank() ? null : PageCursor.decode(cursor));
   }
 
+  /** A page whose sort and order are fixed by the endpoint, such as the recycle bin. */
+  public static PageRequest fixed(
+      Integer limit,
+      String cursor,
+      SortField sort,
+      SortOrder order,
+      CloudVaultProperties.Drive config) {
+    return new PageRequest(
+        resolveLimit(limit, config),
+        sort,
+        order,
+        cursor == null || cursor.isBlank() ? null : PageCursor.decode(cursor));
+  }
+
   private static int resolveLimit(Integer raw, CloudVaultProperties.Drive config) {
     if (raw == null) {
       return config.defaultPageSize();

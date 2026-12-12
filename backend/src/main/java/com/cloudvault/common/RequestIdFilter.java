@@ -47,7 +47,7 @@ public class RequestIdFilter extends OncePerRequestFilter {
       log.info(
           "{} {} -> {} ({} ms)",
           request.getMethod(),
-          request.getRequestURI(),
+          RequestPaths.redact(request.getRequestURI()),
           response.getStatus(),
           durationMs);
       MDC.remove(MDC_KEY);
