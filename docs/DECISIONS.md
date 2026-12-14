@@ -803,9 +803,9 @@ so a generated client had to guard every field.
   HTML, for example) and a request that never reached the server get their own codes.
 - **ESLint is not used.** The create-vite template has moved to oxlint; ESLint 9 is deprecated and
   its React and accessibility plugins do not yet support ESLint 10.
-- **Browser end-to-end tests wait for Phase 11**, which has a backend to run them against. The
-  Phase 10 tests replace the network with an in-memory stand-in for the authentication endpoints
-  and exercise the real client, session handling, router and pages.
+- **Browser end-to-end tests are Playwright tests against the real API** (Phase 11, ADR-014). The
+  other frontend tests replace the network with an in-memory stand-in for the API and exercise
+  the real client, session handling, router, pages and upload manager.
 
 ### Alternatives considered
 
@@ -895,3 +895,67 @@ API will sign the user out everywhere.
   URL (ADR-007), so this affects only JSON calls in practice.
 - An access token stays valid until it expires (15 minutes) after sign-out in another tab; the
   next call from the first tab gets a `401`, the refresh fails and the tab returns to sign-in.
+
+---
+
+## ADR-014 — Uploads in the browser: parts through the API, the server's session as the resume state
+
+**Status:** Accepted · **Date:** 2026-12-14 · **Phase:** 11
+
+### Context
+
+ADR-007 lets a client send the parts of an upload through the API or straight to object storage
+with a presigned URL, and PROJECT_SPEC §12 gates the frontend on upload recovery. A browser can
+report how much of a request body it has sent only through `XMLHttpRequest`; `fetch` has no
+upload progress. A reload takes the bytes of a chosen file away — a page cannot keep a `File`
+across a reload — so whatever the browser remembers about an unfinished upload is metadata.
+
+### Decision
+
+- **Parts go through the API** (`PUT /api/v1/uploads/{id}/parts/{n}`), one file and one part at a
+  time, with `XMLHttpRequest` for progress. The chunk size is the server's; the client sends only
+  the file's size.
+- **The server's session is the resume state.** Before continuing, the client reads
+  `GET /api/v1/uploads/{id}` and sends only the parts the session does not hold. The browser keeps
+  the session id and the file's name, size and folder in `localStorage`
+  (`cloudvault.uploads.<userId>`) — never the file's bytes and never the access token. After a
+  reload the upload is paused until the user chooses a file with the same name and size.
+- **A session the server cannot continue is reported, not retried in place.** `404`, `410` and
+  `upload.not_active` end the session in the browser and the user starts the upload again. A
+  session that is `FINALIZING` is completed without the file.
+- **Pause, cancel and sign-out are decisive.** Pause abandons the part in flight; cancel removes
+  the upload and aborts the session, which releases the quota it reserved; sign-out pauses every
+  transfer before the token is dropped. A file the server finished assembling after the upload was
+  cancelled is still listed.
+- **Browser end-to-end tests are Playwright tests against the real API** (ADR-012): the dev server
+  proxies `/api`, an `End-to-end` CI job starts the infrastructure and the backend, and a test
+  that uploads, reloads, resumes and downloads is the exit gate of Phase 11.
+
+### Alternatives considered
+
+- **Presigned part URLs.** The browser would upload straight to object storage, which scales
+  better for very large files. The local store does not enforce presigned URLs (S3Mock verifies
+  no signature), presigning costs a request per part, and with one part in flight at a time there
+  is little to gain. This stays an option for a later phase.
+- **Several parts in parallel.** Faster on a high-latency link, but progress stops being a share
+  of the file and pause and cancel stop being exact. One part at a time keeps the state simple.
+- **Keeping the file for a resume** (a copy of its bytes in IndexedDB, or a stored `File` handle
+  from the File System Access API). Only some browsers can do it, and a copy doubles the user's
+  storage; the user choosing the file again works everywhere.
+- **Remembering how many bytes were sent and resuming from that number.** The server stores whole
+  parts; a client that trusts its own count would send a part again or skip one. Reading the
+  session costs one request per resume.
+- **Running the end-to-end tests against an in-memory API in the browser.** That is what the jsdom
+  tests already do; the value of an end-to-end test is the real backend, the real object store and
+  a real browser.
+
+### Consequences
+
+- A refresh in the middle of an upload asks the user to choose the file again. Nothing is lost on
+  the server, and the parts already stored are not sent again.
+- Uploads are serial: a folder of many small files goes one file at a time. A small concurrency
+  could be added without changing the protocol.
+- The browser stores upload metadata in `localStorage`, keyed by user id. It is not secret, but a
+  shared browser profile shows the names of unfinished uploads to whoever signs in as that user.
+- The `End-to-end` CI job needs Docker, a JDK and the Playwright browser download; it runs on
+  every push and takes a few minutes.

@@ -697,6 +697,7 @@ turns its scheduling off.
 | Unit tests (`*Test`) | JUnit 5, AssertJ, plain objects | Surefire |
 | Integration tests (`*IT`) | `@SpringBootTest` + `MockMvc` + real PostgreSQL | Failsafe |
 | Frontend tests (`*.test.ts(x)`) | Vitest, Testing Library, user-event, jsdom | `npm run test` |
+| Browser end-to-end tests (`e2e/*.spec.ts`) | Playwright, Chromium | `npm run test:e2e` |
 
 - Integration tests never use an in-memory database substitute; the SQL relies on PostgreSQL
   features (recursive CTEs, advisory locks, trigram indexes, partial unique indexes).
@@ -748,11 +749,19 @@ turns its scheduling off.
   `max_connections=200`, so the suite cannot exhaust the server's connections.
 
 - The frontend tests replace the network, not the client: `src/test/fakeApi.ts` implements the
-  authentication endpoints in memory (register, sign-in, refresh with a rotating cookie, sign-out,
-  `/api/v1/me`, problem documents with the real status codes) and the real API client, session
-  handling, router and pages run against it. The client tests cover the token being attached, one
-  refresh for a burst of rejected requests, the retry keeping the body, the cross-tab lock, and
-  the session ending when the cookie is rejected. Browser end-to-end tests belong to Phase 11.
+  API in memory (register, sign-in, refresh with a rotating cookie, sign-out, `/api/v1/me`, folder
+  and file listing with cursors, folder and file changes, download URLs, upload sessions and
+  parts, problem documents with the real status codes) and the real API client, session handling,
+  router, pages and upload manager run against it. The client tests cover the token being
+  attached, one refresh for a burst of rejected requests, the retry keeping the body, the
+  cross-tab lock, and the session ending when the cookie is rejected.
+- The browser end-to-end tests do not replace anything: Playwright drives Chromium against the
+  running backend. One test uploads a file of several parts, reloads the page while a part is in
+  flight, chooses the file again, checks that only the missing parts are sent, and downloads the
+  file to compare its bytes; a second walks the folder, rename, move and delete dialogs. An
+  uncaught exception in the page fails the test. Each test registers its own account, so the
+  suite needs nothing but an empty database. A part is held in flight with request interception,
+  so the reload cuts the upload at a known point whatever the speed of the machine.
 
 ## 17. Continuous integration
 
@@ -765,6 +774,9 @@ turns its scheduling off.
   Surefire/Failsafe reports are also uploaded as artifacts.
 - A `Frontend` job runs on Node 22: `npm ci`, then `check:api` (the generated client types match
   `openapi/cloudvault-v1.json`), `lint`, `typecheck`, `test` and `build`.
+- An `End-to-end` job starts PostgreSQL, Redis and S3Mock with `infra/docker-compose.yml`, runs
+  the backend in the `dev` profile (`mvn spring-boot:run`), installs Chromium and runs
+  `npm run test:e2e`; the Playwright report is uploaded as an artifact.
 - `OpenApiDocumentIT` exports the document the API serves and fails when the committed copy
   differs; a stale copy is attached to the backend test report.
 
@@ -779,14 +791,18 @@ token in memory (ADR-013).
 ```text
 frontend/src/
   api/              schema.d.ts (generated), client.ts, problem.ts
-  app/              router.tsx, App.tsx, layout/, useDocumentTitle.ts, format.ts
-  components/       TextField, Button, Alert, Spinner, StorageUsage
+  app/              router.tsx, App.tsx, layout/, useDocumentTitle.ts, format.ts, signOutHooks.ts
+  components/       TextField, Button, Alert, Spinner, StorageUsage, Dialog
   features/auth/    AuthProvider, authContext, authApi, RequireAuth, GuestOnly, SignInPage,
                     RegisterPage, validation, formErrors, redirect
-  features/drive/   DrivePage
+  features/drive/   DrivePage, FolderTree, Breadcrumbs, ItemList, ItemDialogs, driveApi, queries,
+                    entries, trail, useTrail, validation, download
+  features/uploads/ uploadManager, uploadApi, uploadContext, UploadProvider, UploadPanel
   pages/            NotFoundPage, RouteErrorPage, ServiceUnavailablePage
   test/             setup.ts, fakeApi.ts, render.tsx
   styles/           index.css
+e2e/                Playwright end-to-end tests
+playwright.config.ts
 ```
 
 ### Typed client
@@ -795,8 +811,11 @@ frontend/src/
   generates `src/api/schema.d.ts` from it; CI runs `npm run check:api`.
 - `createApiClient()` returns two `openapi-fetch` clients over those types: `auth` for register,
   sign-in, refresh and sign-out, and `api` for everything that needs the access token.
-- `request()` returns the body of a call or throws an `ApiError`; `call()` is used for the
-  endpoints that answer with no content. Any 2xx status is a success.
+- `request()` returns the body of a call or throws an `ApiError`; `requestNoContent()` is used for
+  the endpoints that answer with no content. Any 2xx status is a success.
+- `send()` sends a body with `XMLHttpRequest` and reports how much of it has been sent, which
+  `fetch` cannot do; `sendAuthorized()` adds the access token and, on a `401`, renews it once and
+  sends the body again.
 - An `ApiError` carries the problem document's `code`, message, `requestId` and field errors. A
   response that is not a problem document, and a request that never reached the server, get a
   client-side code (`server_unavailable`, `network_error`, …).
@@ -819,11 +838,50 @@ frontend/src/
 |---|---|---|
 | `/` | — | redirects to `/drive` |
 | `/sign-in`, `/register` | `GuestOnly` (signed-in users go to `/drive`) | `SignInPage`, `RegisterPage` in `AuthLayout` |
-| `/drive` | `RequireAuth` | `DrivePage` in `AppLayout` |
+| `/drive` | `RequireAuth` | `DrivePage` (the drive root) in `AppLayout` |
+| `/drive/root` | `RequireAuth` | redirects to `/drive` |
+| `/drive/:folderId` | `RequireAuth` | `DrivePage` (one folder) in `AppLayout` |
 | anything else | — | `NotFoundPage` |
 
 `AppLayout` has the brand, the navigation, the storage meter and the account with sign-out, a skip
 link to `#main` and a `<main>` landmark. A route that fails to render shows `RouteErrorPage`.
+The upload provider and the upload panel sit inside `<main>`, beside the page, so an upload keeps
+running while the user moves from folder to folder.
+
+### Drive
+
+- The sort and its order are search parameters (`sort`, `order`); the default (`name`, `asc`) is
+  left out of the address. A folder listing is one infinite query per folder and order
+  (`['folder', id, sort, order]`) over the API's cursor pages, and "Load more" fetches the next
+  page. Every change and every finished upload invalidates all folder queries, so what is shown
+  is read again from the server.
+- The folder tree lists one level at a time, because the API lists the children of one folder, and
+  opens the folders on the path to the folder being shown. That path (the breadcrumbs) is rebuilt
+  from each folder's `parentId` and remembered in `sessionStorage`; a folder opened without that
+  history shows the root and itself.
+- Rename, move and delete are native `<dialog>` forms, so the browser supplies the focus trap and
+  the top layer. The move dialog is the folder tree in select mode; the item itself and the
+  folder it is already in cannot be chosen, and a subfolder that is only listed once its parent is
+  opened is refused by the API (`folder.invalid_move`). The API's messages are shown as they are,
+  with the request id.
+- A download calls `GET /api/v1/files/{id}/download` and gives the URL it returns to the browser
+  through a temporary `<a download>`; the API authorises first and the URL is short-lived.
+
+### Uploads
+
+- `UploadManager` owns the uploads of the signed-in user: one file and one part at a time, through
+  `PUT /api/v1/uploads/{id}/parts/{n}` with `XMLHttpRequest`, which is the only browser API that
+  reports how much of a body has been sent.
+- The server's session is the source of truth. Before continuing, the session is read and only the
+  parts it does not hold are sent; a session the server no longer has is reported and started
+  again; a session that is `FINALIZING` is completed without the file. The chunk size is the
+  server's.
+- Unfinished uploads are kept in `localStorage` under `cloudvault.uploads.<userId>`: the session
+  id and the file's name, size and folder — never its bytes, which a reload takes away. After a
+  reload the upload is paused until the user chooses the same file again.
+- Pause abandons the part being sent and the server keeps what it received; cancel removes the
+  upload and aborts the session, which releases the quota it reserved; sign-out pauses everything.
+  A file the server finished assembling after the upload was cancelled is still listed.
 
 ### Accessibility
 
@@ -842,9 +900,15 @@ tab order and is the only element whose focus outline is removed; everything els
 origin `http://localhost:5173`. `CLOUDVAULT_DEV_ALLOWED_HOSTS` adds hostnames the dev server
 answers to, and `VITE_API_BASE_URL` points a production build at an API on another origin.
 
+`npm run test:e2e` runs the Playwright suite. It needs the backend and its infrastructure
+(`docker compose -f infra/docker-compose.yml up -d`, then `mvn spring-boot:run` in `backend/`);
+Playwright starts the dev server itself and reuses one that is already running. Install the
+browser once with `npx playwright install chromium`. `E2E_PORT` and `E2E_BASE_URL` move the
+frontend; `E2E_FILE_SIZE` sets the size of the upload the resume test interrupts.
+
 ## 19. What comes next
 
 | Phase | Adds |
 |---|---|
-| 11–12 | Drive and uploads in the SPA, then sharing and versions |
+| 12 | Sharing and versions in the SPA |
 | 13–14 | Hardening, then deployment, demo data and runbooks |
