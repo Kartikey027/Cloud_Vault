@@ -5,9 +5,9 @@
 
 ```text
 PROJECT: CloudVault
-CURRENT PHASE: 11 — Drive UI & uploads (Phases 0–11 complete)
+CURRENT PHASE: 12 — Sharing/version UI (Phases 0–12 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: 3ae8ae7 (CI run 49285243573 green: backend 260 tests in both database modes; frontend check:api, lint, type-check, 137 tests, build; end-to-end 2 tests against the backend)
+LAST VERIFIED COMMIT: cc6c680 (CI run 49295615260 green: backend 260 tests in both database modes; frontend check:api, lint, type-check, 221 tests, build; end-to-end 4 tests against the backend)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -36,11 +36,13 @@ DO NOT: introduce Kafka, rewrite completed phases, invent test results, or chang
 | 9 — Durable worker system | complete | Lease expiry, retry, duplicate execution and process restart tests | `JobQueueIT`, `StorageReconciliationIT`, `ChecksumExtractionIT`, `QuotaRepairIT`, `AuditRollupIT`, `PeriodicJobsIT`, `SchedulingConfigIT`, `SchedulingEnabledIT`, `ContentTypesTest`, ADR-011 |
 | 10 — Frontend foundation | complete | Build/lint/type-check and route smoke tests | `frontend/` (89 tests), `OpenApiDocumentIT`, `OpenApiConfigTest`, `Frontend` CI job, ADR-012, ADR-013 |
 | 11 — Drive UI & uploads | complete | E2E upload, refresh-resume, download | `frontend/src/features/drive/`, `…/uploads/` (137 frontend tests in all), `frontend/e2e/` (2 Playwright tests), `End-to-end` CI job, ADR-014 |
-| 12–14 | not started | — | prompts in `docs/phases/` |
+| 12 — Sharing/version UI | complete | UI tests against permission scenarios | `frontend/src/features/sharing/`, `…/versions/`, `…/activity/` (221 frontend tests in all), `frontend/e2e/` (4 Playwright tests) |
+| 13–14 | not started | — | prompts in `docs/phases/` |
 
 Phases 0–3 were merged into `main` through PR #1, Phases 4–8 through PR #2, Phase 9 through
-PR #3 (merge commit `6c9d1aa`) and Phase 10 through PR #4 (merge commit `bd23957`). Phase 11 is
-on `arena/c3d94cc9-cloud-vault`; its pull request is open and not merged.
+PR #3 (merge commit `6c9d1aa`), Phase 10 through PR #4 (merge commit `bd23957`) and Phase 11
+through PR #5 (merge commit `51a5be8`). Phase 12 is on `arena/c3d94cc9-cloud-vault`; its pull
+request is #6.
 
 ## Implemented
 
@@ -127,6 +129,15 @@ on `arena/c3d94cc9-cloud-vault`; its pull request is open and not merged.
   reports upload progress. `frontend/e2e/` holds two Playwright tests (upload, refresh while a
   part is in flight, resume, download; and the folder dialogs) and CI has an `End-to-end` job
   that starts the infrastructure and the backend and runs them.
+- **Phase 12** — sharing, versions and activity in `frontend/`:
+  `src/features/sharing/` holds the share dialog (a share for a person or a link, `VIEW` or
+  `DOWNLOAD`, an expiry, the item's shares with their permission, expiry and status, revocation,
+  and the one-time link with a copy action) and the page a link opens at `/s/:token`, which needs
+  no account, calls the four public link endpoints without an access token and shows one message
+  for every dead link. `src/features/versions/` holds the version dialog: the history newest
+  first, restore, and "Upload new version", which goes through the upload manager as a session
+  with `fileId`. `src/features/activity/` holds the activity page and the sentences its events
+  are shown as. `docs/ARCHITECTURE.md` §18 describes them; no backend file changed.
 
 ## Files changed
 
@@ -148,7 +159,7 @@ on `arena/c3d94cc9-cloud-vault`; its pull request is open and not merged.
 | Audit | `backend/src/main/java/com/cloudvault/audit/` |
 | Tests | `backend/src/test/java/com/cloudvault/` |
 | OpenAPI | `openapi/cloudvault-v1.json`, `backend/src/main/java/com/cloudvault/config/OpenApiConfig.java`, `backend/src/test/java/com/cloudvault/OpenApiDocumentIT.java`, `…/config/OpenApiConfigTest.java` |
-| Frontend | `frontend/` (`src/api/schema.d.ts` is generated from the OpenAPI document; Phase 11: `src/features/drive/`, `src/features/uploads/`, `src/components/Dialog.tsx`, `src/app/signOutHooks.ts`, `e2e/`, `playwright.config.ts`, `tsconfig.e2e.json`) |
+| Frontend | `frontend/` (`src/api/schema.d.ts` is generated from the OpenAPI document; Phase 11: `src/features/drive/`, `src/features/uploads/`, `src/components/Dialog.tsx`, `src/app/signOutHooks.ts`, `e2e/`, `playwright.config.ts`, `tsconfig.e2e.json`; Phase 12: `src/features/sharing/`, `src/features/versions/`, `src/features/activity/`, `src/components/SelectField.tsx`, `src/features/drive/sort.ts`, `src/test/seed.ts`) |
 | CI | `.github/workflows/ci.yml` (jobs `backend`, `frontend`, `e2e`), `.github/scripts/ci_report.py` |
 | Docs | `README.md`, `docs/PROJECT_SPEC.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/STATUS.md`, `docs/phases/` |
 
@@ -163,21 +174,26 @@ browser; they were run against the real backend by the `End-to-end` job in CI.
 
 | Command | Where | Commit | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `3ae8ae7` | 260 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `3ae8ae7` | 260 run, 0 failures, 0 errors, 0 skipped |
-| `npm run check:api` | local, CI | `3ae8ae7` | generated types match `openapi/cloudvault-v1.json` |
-| `npm run lint` | local, CI | `3ae8ae7` | 0 warnings, 0 errors (oxlint 1.97.0, type-aware, 269 rules, 62 files) |
-| `npm run typecheck` | local, CI | `3ae8ae7` | no errors (TypeScript 5.9.3) |
-| `npm run test` | local, CI | `3ae8ae7` | 9 files, 137 tests passed (Vitest 5.1.2, jsdom) |
-| `npm run build` | local, CI | `3ae8ae7` | built; `dist/assets/index-*.js` 407 kB (127 kB gzip) |
-| `npx playwright test --repeat-each=3` | sandbox: Chromium 158 against the Vite dev server and a stand-in API | `3ae8ae7` | 2 tests, 6 passed |
-| `npm run test:e2e` | CI: Chromium against the backend (`dev` profile) with PostgreSQL, Redis and S3Mock | `3ae8ae7` | 2 tests passed |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `cc6c680` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `cc6c680` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `npm run check:api` | local, CI | `cc6c680` | generated types match `openapi/cloudvault-v1.json` |
+| `npm run lint` | local, CI | `cc6c680` | 0 warnings, 0 errors (oxlint 1.97.0, type-aware, 269 rules, 84 files) |
+| `npm run typecheck` | local, CI | `cc6c680` | no errors (TypeScript 5.9.3) |
+| `npm run test` | local, CI | `cc6c680` | 14 files, 221 tests passed (Vitest 5.1.2, jsdom) |
+| `npm run build` | local, CI | `cc6c680` | built; `dist/assets/index-*.js` 430 kB (132 kB gzip) |
+| `npx playwright test -g "shares a file\|uploads a new version" --repeat-each=4` | sandbox: Chromium 158 against the Vite dev server and the in-memory API of `src/test/fakeApi.ts` served over HTTP | working tree of `cc6c680` | 2 tests, 8 passed |
+| `npm run test:e2e` | CI: Chromium against the backend (`dev` profile) with PostgreSQL, Redis and S3Mock | `cc6c680` | the suite of 4 tests passed |
 
-Backend reports are the `backend-test-report (<mode>)` check runs on `3ae8ae7` (testcontainers
-`151641071199`, embedded `151640909016`). To reproduce locally: `cd backend && mvn verify`
-(auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
-Redis tests are then skipped, so use Docker to reproduce the counts above. The frontend commands
-are run from `frontend/` after `npm install`.
+Backend reports are the `backend-test-report (<mode>)` check runs on `cc6c680` (testcontainers
+`151676671808`, embedded `151676647747`); the counts are those of the check run's summary. The
+`End-to-end` job's check run reports only that it passed. To reproduce locally: `cd backend && mvn
+verify` (auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the
+object-storage and Redis tests are then skipped, so use Docker to reproduce the counts above. The
+frontend commands are run from `frontend/` after `npm install`.
+
+The whole suite was also run once in the sandbox against the stand-in: the two new tests passed
+and the first test failed there on the lifetime of a download URL, because the stand-in's clock
+is fixed to 1 January 2026. That test passes against the backend in CI.
 
 Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `MigrationIT` 13,
 `AuthIT` 15, `SecurityIT` 10, `FolderIT` 20 (13 tests, one of them parameterised over 7 names),
@@ -193,16 +209,15 @@ Test executions per class: `ApplicationHealthIT` 4, `ErrorModelIT` 6, `Migration
 
 Frontend tests: `router.test.tsx` 16, `AuthProvider.test.tsx` 6, `client.test.ts` 10,
 `problem.test.ts` 17, `validation.test.ts` 20, `redirect.test.ts` 12, `format.test.ts` 8,
-`DrivePage.test.tsx` 25, `uploadManager.test.ts` 23. The two end-to-end tests are in
-`frontend/e2e/cloudvault.spec.ts`.
+`DrivePage.test.tsx` 25, `uploadManager.test.ts` 27, `ShareDialog.test.tsx` 10,
+`LinkPage.test.tsx` 12, `VersionsDialog.test.tsx` 8, `ActivityPage.test.tsx` 7,
+`describe.test.ts` 43. The four end-to-end tests are in `frontend/e2e/cloudvault.spec.ts`.
 
-Commits of this phase: `58a3e6c` (the drive UI, the upload manager and their tests),
-`27919e2` (the Playwright tests, the `End-to-end` CI job), `18b92f4` (the end-to-end result on
-the check run; the suite fails when a test only passes on a retry), `3ae8ae7` (the hand-off
-documentation). The commit that updates this file changes documentation only. CI cancels a run
-when a newer commit is pushed to the branch: the runs on `27919e2` and on `18b92f4` were
-cancelled while the backend jobs were still running, so the results above are those of the run
-on `3ae8ae7`, which differs from `18b92f4` in documentation only.
+Commits of this phase: `cc6c680` (the share dialog, the link page, the version dialog, the
+activity page, their tests, the two end-to-end tests, `docs/ARCHITECTURE.md` §18 and the README)
+and the hand-off documentation that follows it. The commit that updates this file changes
+documentation only. CI cancels a run when a newer commit is pushed to the branch, so the results
+above are those of the run on `cc6c680`.
 
 ## Known bugs / risks
 
@@ -214,14 +229,16 @@ on `3ae8ae7`, which differs from `18b92f4` in documentation only.
   that trusts the document is not. A `@ResponseStatus` matching the real status on each of those
   nine handlers is the likely fix — it has not been tried, because the backend cannot be run in
   the authoring sandbox — followed by committing the new export and running `npm run gen:api`.
-  Phase 11 did not touch the backend.
+  Phases 11 and 12 did not touch the backend.
 - **The end-to-end tests ran against the real backend only in CI.** The sandbox cannot start the
   backend or download Playwright's browser, so there they ran with a portable Chromium against a
-  temporary stand-in for the API. CI job logs are not readable from the sandbox; the outcome of a
-  run is taken from the job's check run.
+  temporary stand-in for the API: in Phase 12 the frontend's own in-memory API, served over HTTP
+  by a throwaway wrapper. CI job logs are not readable from the sandbox; the outcome of a run is
+  taken from the job's check run.
 - **The frontend tests stand in for the API; they do not replace it.** `src/test/fakeApi.ts`
-  implements the authentication, drive, download and upload endpoints in memory. A change to the
-  backend contract is caught by `OpenApiDocumentIT` and by the end-to-end tests, not by these.
+  implements the authentication, drive, download, upload, share, link, version and activity
+  endpoints in memory. A change to the backend contract is caught by `OpenApiDocumentIT` and by
+  the end-to-end tests, not by these.
 - **A refresh in the middle of an upload needs the user to choose the file again.** A browser
   does not keep a file's bytes across a reload. The server keeps the parts it received and they
   are not sent again (ADR-014).
@@ -245,9 +262,36 @@ on `3ae8ae7`, which differs from `18b92f4` in documentation only.
 - **A request body is copied for a possible retry after a `401`.** For a very large body that
   doubles the memory until the response arrives. Upload parts are sent with `XMLHttpRequest` as
   slices of the file, so this affects JSON calls in practice.
-- **No search, activity, recycle bin, share or version UI.** The endpoints exist; the pages are
-  Phase 12. The upload manager creates sessions for new files only: a new version of a file needs
-  `fileId` on `POST /api/v1/uploads`, which it does not send yet.
+- **A share with a named recipient has no page.** The share dialog can share an item with a
+  person, and the API authorises that person to list and download it, but the app has no "shared
+  with me" page and does not call `GET /api/v1/shares/received`; the recipient cannot reach the
+  item through the UI. A link share is complete: `/s/:token` opens it without an account. A
+  recipient's read-only view of a shared file's versions is not shown either. Phase 12's scope is
+  the share dialog, version history, restore and activity; a recipient's pages are not in it.
+- **No search or recycle-bin UI.** The endpoints exist and are still unused by the frontend. A
+  file in the recycle bin cannot be restored or purged from the app.
+- **A link opens one folder and does not go deeper.** The children of a folder reached through a
+  link are listed and can be downloaded, but a folder inside it cannot be opened through the
+  link, and the link page has no breadcrumbs.
+- **The share dialog offers whole days for an expiry** — the server's default, or 1, 7, 30, 90 or
+  365 days from now. It cannot set an hour. 365 days is the server's maximum
+  (`cloudvault.share.max-ttl`); a server configured with a shorter maximum refuses the longer
+  choices with a validation error on `expiresAt`, which the dialog shows next to the field.
+- **The activity view shows every event the API records for the account**, including each renewal
+  of a session ("Session renewed"), so the list is long for an active session. There is no filter.
+- **The API sends no `Referrer-Policy` header.** `index.html` sets `no-referrer` as a meta tag,
+  which covers the pages this app serves; the API's own responses and the object store's carry no
+  policy.
+- **An upload whose target does not exist is reported as a session that is gone.** When the API
+  refuses to create a session with `404` — the file of a new version, or the folder of a new
+  file, no longer exists — the upload manager shows "This upload is no longer available on the
+  server. It has to be started again." instead of the server's "File not found.", and retrying
+  cannot succeed. The manager treats every `404` as a lost session; that is Phase 11 behaviour
+  and was not changed.
+- **Choosing the file of a remembered upload before the page has read the session leaves the
+  upload paused.** The page reads the session once after it loads; a file chosen in between is
+  accepted and the upload then waits for "Resume". This is a Phase 11 race that the version
+  upload inherits.
 - **Accessibility is checked by tests and lint rules only.** Labels, descriptions, live regions,
   the skip link and the meter are asserted; no screen-reader or automated accessibility audit has
   been run, and the spinner is slowed rather than stopped under `prefers-reduced-motion`. The
@@ -404,44 +448,46 @@ on `3ae8ae7`, which differs from `18b92f4` in documentation only.
 - The listing the drive page is built on: `GET /api/v1/folders/root/children` and
   `GET /api/v1/folders/{id}/children` answer `{folder, items, nextCursor}` with folders before
   files, and `FolderDto.parentId` is what the breadcrumbs are rebuilt from.
+- The link page calls the four `/{token}` endpoints without an access token, a link's token is
+  shown once by the share dialog and never written to storage, and every dead link is shown as
+  one message. A new version is an upload session with `fileId` and no folder, and a restore only
+  moves the file's pointer.
 - Cursor strings are opaque to clients; the internal encoding may change, the behaviour may not.
 - Virtual root addressing (`root` path segment, `id: null`, name `My Drive`) and the PATCH rule that
   an omitted field is unchanged while an explicit `null` moves an item to the root.
 
 ## Next task
 
-Implement **Phase 12 — Sharing/version UI** from `docs/phases/phase-12.md`: a share dialog with
-recipients, permission level, expiration, revocation and link copying; version history with
-restore; and the activity view. The exit gate is UI tests against permission scenarios, including
-revoked and expired links.
+Implement **Phase 13 — Hardening** from `docs/phases/phase-13.md`: a threat review whose findings
+are fixed or tracked and a complete security checklist; automated checks for IDOR, share expiry
+and revocation, upload limits, rate limits and a secret scan; metrics, structured logs with
+correlation ids, health and readiness, and backup/restore notes; load tests that establish a
+performance baseline for upload and listing; and verified accessibility and keyboard support for
+the main flows.
 
-Start from the share, version, trash and activity endpoints in `docs/ARCHITECTURE.md` §10 and
-§11 — the generated client in `frontend/src/api/` already types them — and from
-`frontend/src/features/drive/` for the pages and dialogs. Read ADR-009 (share policy), ADR-010
-(versions, recycle bin and quota), ADR-012, ADR-013 and ADR-014 (frontend) first. Three things
-Phase 11 left open: the upload manager creates sessions for new files only, so a new version of a
-file needs `fileId` on `POST /api/v1/uploads`; a file in the recycle bin cannot be restored or
-purged from the UI; and `frontend/e2e/` should grow a test for the new flows so that the
-`End-to-end` CI job keeps covering what the phase adds. The OpenAPI status-code gap listed above
-is still open and is a small backend fix.
+Start from "Known bugs / risks" above — it lists what Phases 0–12 left open — and from
+`docs/ARCHITECTURE.md` §16 (testing) and §18 (frontend). The frontend grew by three feature areas
+in Phase 12 without an accessibility audit, and three things are known to be missing from the UI:
+a page for the items shared with the signed-in user (`GET /api/v1/shares/received` is unused),
+search, and the recycle bin. The OpenAPI status-code gap listed above is still open and is a
+small backend fix.
 
-## Acceptance criteria (Phase 11)
+## Acceptance criteria (Phase 12)
 
-- [x] Folder tree, breadcrumbs, grid/list views, sorting and cursor pagination work against the
-      API — `frontend/src/features/drive/`; `DrivePage.test.tsx` walks the listing, the path, the
-      tree, the four orders, an order the API does not offer, a second page and the two views
-      against the in-memory API, and the end-to-end test navigates the real one.
-- [x] The upload manager shows per-file progress and supports pause, retry, resume and cancel;
-      state survives a refresh — `frontend/src/features/uploads/`; `uploadManager.test.ts` covers
-      part-by-part upload, progress, pause and resume, a session the server ended, a session that
-      expired while the page was closed, finalization that was interrupted, an expired access
-      token, quota and empty files; the end-to-end test reloads the page while a part is in
-      flight and continues the upload.
-- [x] Rename, move and delete actions work and reflect server state — `ItemDialogs.tsx`;
-      `DrivePage.test.tsx` covers the server's duplicate-name and invalid-move refusals and reads
-      the server after each change; the end-to-end test does the same in a browser.
-- [x] Downloads use authorised, short-lived URLs — `GET /api/v1/files/{id}/download` is called
-      first and the URL it returns is handed to the browser; the end-to-end test checks that the
-      URL carries its own authorisation, that it expires within minutes and that the bytes match.
-- [x] An end-to-end test covers upload, refresh-resume and download —
-      `frontend/e2e/cloudvault.spec.ts`, run by the `End-to-end` CI job against the backend.
+- [x] The share dialog supports recipients, permission level, expiration, revocation and link
+      copying — `ShareDialog.tsx`; `ShareDialog.test.tsx` covers a share with a person, a link
+      shown once and copied (with the keyboard as the fallback), the server's refusals,
+      revocation and a revocation that failed; the end-to-end test creates a link, copies it and
+      revokes it.
+- [x] Version history lists versions and restores an earlier one — `VersionsDialog.tsx`;
+      `VersionsDialog.test.tsx` restores an earlier version and checks the bytes a download
+      returns, and uploads a new version through the upload manager; the end-to-end test does the
+      same in a browser.
+- [x] The activity view shows the user's audit history — `ActivityPage.tsx`, `describe.ts`;
+      `ActivityPage.test.tsx` checks the order, that only the caller's events are listed, the
+      second page and the error state, and `describe.test.ts` covers every action the API records.
+- [x] UI tests cover permission scenarios, including revoked and expired links —
+      `LinkPage.test.tsx`: a visitor without an account downloads through a `DOWNLOAD` link, a
+      `VIEW` link offers no download and the server answers `403 share.download_not_allowed`, and
+      a revoked, an expired, an unknown, a malformed and a deleted item's link all show the same
+      "This link is not available"; the end-to-end test revokes a link and reloads it.
