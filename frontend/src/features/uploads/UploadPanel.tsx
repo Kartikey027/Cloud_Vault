@@ -58,6 +58,7 @@ function UploadRow({ item }: { item: UploadItem }) {
     <li className={`upload upload--${item.status}`}>
       <div className="upload__info">
         <p className="upload__name">{item.fileName}</p>
+        {item.targetFileName && <p className="upload__target">New version of {item.targetFileName}</p>}
         <p className="upload__status">{statusText(item)}</p>
         {item.status === 'failed' && item.requestId && (
           <p className="upload__request">

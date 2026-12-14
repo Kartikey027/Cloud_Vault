@@ -5,7 +5,7 @@ import type { DriveEntry, FileEntry } from './entries';
 import { folderPath } from './trail';
 import type { DriveView } from './useTrail';
 
-function FolderIcon() {
+export function FolderIcon() {
   return (
     <svg className="item__icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
       <path
@@ -16,7 +16,7 @@ function FolderIcon() {
   );
 }
 
-function FileIcon() {
+export function FileIcon() {
   return (
     <svg className="item__icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
       <path
@@ -36,7 +36,9 @@ export interface ItemListProps {
   onRename: (entry: DriveEntry) => void;
   onMove: (entry: DriveEntry) => void;
   onDelete: (entry: DriveEntry) => void;
+  onShare: (entry: DriveEntry) => void;
   onDownload: (entry: FileEntry) => void;
+  onVersions: (entry: FileEntry) => void;
   /** The file whose download was asked for and has not started yet. */
   downloadingId: string | null;
 }
@@ -48,7 +50,9 @@ export function ItemList({
   onRename,
   onMove,
   onDelete,
+  onShare,
   onDownload,
+  onVersions,
   downloadingId,
 }: ItemListProps) {
   return (
@@ -79,6 +83,14 @@ export function ItemList({
                 Download
               </Button>
             )}
+            {entry.kind === 'file' && (
+              <Button variant="secondary" aria-label={`Versions of ${entry.name}`} onClick={() => onVersions(entry)}>
+                Versions
+              </Button>
+            )}
+            <Button variant="secondary" aria-label={`Share ${entry.name}`} onClick={() => onShare(entry)}>
+              Share
+            </Button>
             <Button variant="secondary" aria-label={`Rename ${entry.name}`} onClick={() => onRename(entry)}>
               Rename
             </Button>

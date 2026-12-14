@@ -792,14 +792,17 @@ token in memory (ADR-013).
 frontend/src/
   api/              schema.d.ts (generated), client.ts, problem.ts
   app/              router.tsx, App.tsx, layout/, useDocumentTitle.ts, format.ts, signOutHooks.ts
-  components/       TextField, Button, Alert, Spinner, StorageUsage, Dialog
+  components/       TextField, Button, Alert, Spinner, StorageUsage, Dialog, SelectField
+  features/activity/ ActivityPage, activityApi, queries, describe
   features/auth/    AuthProvider, authContext, authApi, RequireAuth, GuestOnly, SignInPage,
                     RegisterPage, validation, formErrors, redirect
   features/drive/   DrivePage, FolderTree, Breadcrumbs, ItemList, ItemDialogs, driveApi, queries,
-                    entries, trail, useTrail, validation, download
+                    entries, trail, useTrail, sort, validation, download
+  features/sharing/ ShareDialog, LinkPage, LinkItemList, shareApi, queries, labels, shareStatus
   features/uploads/ uploadManager, uploadApi, uploadContext, UploadProvider, UploadPanel
+  features/versions/ VersionsDialog, versionsApi, queries
   pages/            NotFoundPage, RouteErrorPage, ServiceUnavailablePage
-  test/             setup.ts, fakeApi.ts, render.tsx
+  test/             setup.ts, fakeApi.ts, seed.ts, render.tsx
   styles/           index.css
 e2e/                Playwright end-to-end tests
 playwright.config.ts
@@ -841,6 +844,8 @@ playwright.config.ts
 | `/drive` | `RequireAuth` | `DrivePage` (the drive root) in `AppLayout` |
 | `/drive/root` | `RequireAuth` | redirects to `/drive` |
 | `/drive/:folderId` | `RequireAuth` | `DrivePage` (one folder) in `AppLayout` |
+| `/activity` | `RequireAuth` | `ActivityPage` in `AppLayout` |
+| `/s/:token` | — | `LinkPage`, outside `AppLayout` and both guards: the token in the address is what opens it |
 | anything else | — | `NotFoundPage` |
 
 `AppLayout` has the brand, the navigation, the storage meter and the account with sign-out, a skip
@@ -866,6 +871,51 @@ running while the user moves from folder to folder.
   with the request id.
 - A download calls `GET /api/v1/files/{id}/download` and gives the URL it returns to the browser
   through a temporary `<a download>`; the API authorises first and the URL is short-lived.
+
+### Sharing
+
+- The share dialog opens from a file or a folder row. It lists the caller's own shares for the
+  item — active, expired and revoked, each with its permission, expiry and status — and adds one
+  for a recipient's address or as a link, with a permission (`VIEW` or `DOWNLOAD`) and an expiry
+  (the server's default, or 1, 7, 30, 90 or 365 days from now). Every change is read back from
+  the server; a refusal is shown with the server's message and request id, next to the field it
+  names when there is one.
+- A link's token is in the response to `POST /api/v1/shares` and nowhere else. The dialog shows
+  the URL once, in a read-only field, and copies it with the Clipboard API; where that is not
+  available it selects the text so that it can be copied by hand. Nothing is written to storage.
+- `/s/:token` is the page a link opens, and it needs no account. It calls the four `/{token}`
+  endpoints with `client.auth`, the client that never attaches an access token, so a link token is
+  never sent as a credential. It shows who shared the item and what the link allows. A file link
+  with `DOWNLOAD` has a download button; a folder link lists the folder's children, which can be
+  downloaded but not opened.
+- Every way a link can be dead — unknown, revoked, expired, malformed, or to an item that was
+  deleted — is the same `404 share.not_found`, and the page shows one message for all of them. A
+  request that did not reach the server is shown as a failure to open the link, with a way to try
+  again.
+- `index.html` asks robots not to index the app and sets the referrer policy to `no-referrer`,
+  because a link carries its token in the address. The API sends no `Referrer-Policy` header.
+- The frontend does not call `GET /api/v1/shares/received`. A share with a named recipient is
+  reachable by that recipient through the API, not through a page of this app.
+
+### Versions
+
+- The version dialog opens from a file row and lists the file's versions newest first, with the
+  size, the content type, the time and the start of the checksum; the version a download returns
+  is marked, and the others have a restore action. Restoring only moves the file's pointer, so
+  the list is read again afterwards and the number marked as current can move backwards.
+- "Upload new version" hands a file to the upload manager as a version of the file that is open:
+  the session is created with `fileId` and no folder, the file keeps its name and place, and the
+  panel says which file the upload is a new version of. An unfinished version is remembered
+  across a refresh like any other upload.
+- The dialog is the owner's. The API lets a recipient read the history of a shared file, but
+  restoring and uploading are owner-only, and the app has no page for a recipient.
+
+### Activity
+
+- `/activity` lists the caller's own audit events, newest first, one page at a time. Each event is
+  turned into a sentence from its action and metadata; a field that is missing or of an unexpected
+  kind makes the sentence plainer, and an action this version of the app does not know is shown as
+  the server sent it.
 
 ### Uploads
 
@@ -910,5 +960,4 @@ frontend; `E2E_FILE_SIZE` sets the size of the upload the resume test interrupts
 
 | Phase | Adds |
 |---|---|
-| 12 | Sharing and versions in the SPA |
 | 13–14 | Hardening, then deployment, demo data and runbooks |

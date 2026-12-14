@@ -1,9 +1,11 @@
 import { Navigate, createBrowserRouter, type RouteObject } from 'react-router';
+import { ActivityPage } from '../features/activity/ActivityPage';
 import { GuestOnly } from '../features/auth/GuestOnly';
 import { RegisterPage } from '../features/auth/RegisterPage';
 import { RequireAuth } from '../features/auth/RequireAuth';
 import { SignInPage } from '../features/auth/SignInPage';
 import { DrivePage } from '../features/drive/DrivePage';
+import { LinkPage } from '../features/sharing/LinkPage';
 import { NotFoundPage } from '../pages/NotFoundPage';
 import { RouteErrorPage } from '../pages/RouteErrorPage';
 import { AppLayout } from './layout/AppLayout';
@@ -28,6 +30,8 @@ export const routes: RouteObject[] = [
           },
         ],
       },
+      // The page a share link opens. It needs no account, so it is outside both guards.
+      { path: 's/:token', element: <LinkPage /> },
       {
         element: <RequireAuth />,
         children: [
@@ -38,6 +42,7 @@ export const routes: RouteObject[] = [
               // The API names the root folder `root`; the app's own address for it is `/drive`.
               { path: 'drive/root', element: <Navigate to="/drive" replace /> },
               { path: 'drive/:folderId', element: <DrivePage /> },
+              { path: 'activity', element: <ActivityPage /> },
             ],
           },
         ],

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { onSignOut } from '../../app/signOutHooks';
 import { useAuth } from '../auth/authContext';
 import { FOLDER_QUERY_KEY } from '../drive/queries';
+import { VERSIONS_QUERY_KEY } from '../versions/queries';
 import { UploadContext } from './uploadContext';
 import { UploadManager } from './uploadManager';
 
@@ -16,10 +17,17 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const [manager] = useState(() => new UploadManager());
   const userId = status === 'authenticated' ? (user?.id ?? null) : null;
 
-  const handleFileStored = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: [FOLDER_QUERY_KEY] });
-    void refreshProfile();
-  }, [queryClient, refreshProfile]);
+  const handleFileStored = useCallback(
+    (fileId: string | null) => {
+      void queryClient.invalidateQueries({ queryKey: [FOLDER_QUERY_KEY] });
+      if (fileId !== null) {
+        // A stored file may be a new version of one that is being looked at.
+        void queryClient.invalidateQueries({ queryKey: [VERSIONS_QUERY_KEY, fileId] });
+      }
+      void refreshProfile();
+    },
+    [queryClient, refreshProfile],
+  );
 
   useEffect(() => {
     if (userId) {

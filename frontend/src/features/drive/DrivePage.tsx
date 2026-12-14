@@ -5,17 +5,22 @@ import { ApiError, asApiError } from '../../api/problem';
 import { Alert } from '../../components/Alert';
 import { Button } from '../../components/Button';
 import { Spinner } from '../../components/Spinner';
+import { ShareDialog } from '../sharing/ShareDialog';
 import { useUploadManager } from '../uploads/uploadContext';
+import { VersionsDialog } from '../versions/VersionsDialog';
 import { Breadcrumbs } from './Breadcrumbs';
-import { isSortField, isSortOrder, type SortField, type SortOrder } from './driveApi';
 import { toEntries, type DriveEntry, type FileEntry } from './entries';
 import { FolderTree } from './FolderTree';
 import { DeleteDialog, MoveDialog, NewFolderDialog, RenameDialog } from './ItemDialogs';
 import { ItemList } from './ItemList';
 import { useDownloadFile, useFolderPages } from './queries';
+import { SORT_OPTIONS, sortFromParams, sortToParams } from './sort';
 import { useDriveView, useTrail } from './useTrail';
 
-type DialogState = { kind: 'new' } | { kind: 'rename' | 'move' | 'delete'; entry: DriveEntry };
+type DialogState =
+  | { kind: 'new' }
+  | { kind: 'rename' | 'move' | 'delete' | 'share'; entry: DriveEntry }
+  | { kind: 'versions'; entry: FileEntry };
 
 /** A message about what just happened in one folder; it is dropped when the user moves on. */
 interface Notice {
@@ -24,14 +29,6 @@ interface Notice {
   error: Error | null;
   names: string[];
 }
-
-/** The four orders the API offers, as one choice. */
-const SORT_OPTIONS = [
-  { value: 'name:asc', label: 'Name (A to Z)' },
-  { value: 'name:desc', label: 'Name (Z to A)' },
-  { value: 'createdAt:desc', label: 'Newest first' },
-  { value: 'createdAt:asc', label: 'Oldest first' },
-] as const;
 
 function carriesFiles(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer.types).includes('Files');
@@ -49,10 +46,7 @@ function handleDragOver(event: DragEvent<HTMLElement>) {
 export function DrivePage() {
   const { folderId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const sortParam = searchParams.get('sort');
-  const orderParam = searchParams.get('order');
-  const sort: SortField = isSortField(sortParam) ? sortParam : 'name';
-  const order: SortOrder = isSortOrder(orderParam) ? orderParam : 'asc';
+  const { sort, order } = sortFromParams(searchParams);
   const currentFolderId = folderId ?? null;
 
   const { data, isPending, isError, error, hasNextPage, isFetchingNextPage, fetchNextPage, refetch } = useFolderPages(
@@ -76,14 +70,10 @@ export function DrivePage() {
   useDocumentTitle(folder?.name ?? 'My Drive');
 
   function changeSort(value: string) {
-    const [rawSort, rawOrder] = value.split(':');
-    const nextSort = rawSort ?? null;
-    const nextOrder = rawOrder ?? null;
-    if (!isSortField(nextSort) || !isSortOrder(nextOrder)) {
-      return;
+    const next = sortToParams(value);
+    if (next) {
+      setSearchParams(next);
     }
-    // The default order is left out of the address.
-    setSearchParams(nextSort === 'name' && nextOrder === 'asc' ? {} : { sort: nextSort, order: nextOrder });
   }
 
   function addFiles(files: File[]) {
@@ -239,7 +229,9 @@ export function DrivePage() {
                   onRename={(entry) => setDialog({ kind: 'rename', entry })}
                   onMove={(entry) => setDialog({ kind: 'move', entry })}
                   onDelete={(entry) => setDialog({ kind: 'delete', entry })}
+                  onShare={(entry) => setDialog({ kind: 'share', entry })}
                   onDownload={handleDownload}
+                  onVersions={(entry) => setDialog({ kind: 'versions', entry })}
                   downloadingId={download.isPending ? (download.variables?.id ?? null) : null}
                 />
               )}
@@ -258,6 +250,10 @@ export function DrivePage() {
       {dialog?.kind === 'rename' && <RenameDialog entry={dialog.entry} onClose={closeDialog} />}
       {dialog?.kind === 'move' && <MoveDialog entry={dialog.entry} trail={trail} onClose={closeDialog} />}
       {dialog?.kind === 'delete' && <DeleteDialog entry={dialog.entry} onClose={closeDialog} />}
+      {dialog?.kind === 'share' && <ShareDialog entry={dialog.entry} onClose={closeDialog} />}
+      {dialog?.kind === 'versions' && (
+        <VersionsDialog fileId={dialog.entry.id} fileName={dialog.entry.name} onClose={closeDialog} />
+      )}
     </div>
   );
 }

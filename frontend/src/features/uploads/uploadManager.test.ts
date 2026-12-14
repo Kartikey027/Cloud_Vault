@@ -470,6 +470,86 @@ describe('UploadManager', () => {
     expect(item(other).status).toBe('paused');
   });
 
+  it('adds a version to a file that exists, and leaves the file where it is', async () => {
+    const { manager, api, stored } = await setup();
+    manager.addFiles([makeFile('report.txt', 10)], null);
+    await vi.waitFor(() => expect(item(manager).status).toBe('completed'));
+    const fileId = stored[0] ?? '';
+    const firstVersion = api.currentVersionOf(fileId);
+    const version = makeFile('report-v2.txt', 6);
+
+    expect(manager.addVersion(version, { id: fileId, name: 'report.txt' })).toBe(true);
+
+    expect(item(manager, 1).targetFileId).toBe(fileId);
+    expect(item(manager, 1).targetFileName).toBe('report.txt');
+    await vi.waitFor(() => expect(item(manager, 1).status).toBe('completed'));
+    // No second file: the same file, with one more version, which a download now returns.
+    expect(stored).toEqual([fileId, fileId]);
+    expect(api.contentOf(fileId)).toEqual(new Uint8Array(await version.arrayBuffer()));
+    const versions = api.versionIdsOf(fileId);
+    expect(versions).toHaveLength(2);
+    expect(versions[0]).toBe(firstVersion);
+    expect(api.currentVersionOf(fileId)).toBe(versions[1]);
+  });
+
+  it('does not start a version for an empty file', async () => {
+    const { manager, api } = await setup();
+
+    expect(manager.addVersion(makeFile('empty.txt', 0), { id: 'file-1', name: 'report.txt' })).toBe(false);
+
+    expect(manager.getSnapshot()).toHaveLength(0);
+    expect(paths(api, 'POST', '/api/v1/uploads')).toBe(0);
+  });
+
+  it('stops before sending anything when the file a version belongs to does not exist', async () => {
+    const { manager, api } = await setup();
+
+    manager.addVersion(makeFile('report-v2.txt', 6), {
+      id: '00000000-0000-4000-8000-000000000000',
+      name: 'report.txt',
+    });
+
+    // The API refuses the session with 404; the upload fails without a part being sent.
+    await vi.waitFor(() => expect(item(manager).status).toBe('failed'));
+    expect(item(manager).sessionId).toBeNull();
+    expect(paths(api, 'POST', '/api/v1/uploads')).toBe(1);
+    expect(partRequests(api)).toHaveLength(0);
+  });
+
+  it('keeps an unfinished version across a reload and continues it when the file is chosen again', async () => {
+    const { manager, api, storage, host, stored } = await setup();
+    manager.addFiles([makeFile('report.txt', 10)], null);
+    await vi.waitFor(() => expect(item(manager).status).toBe('completed'));
+    const fileId = stored[0] ?? '';
+    const release = api.holdParts(1);
+    const version = makeFile('report-v2.txt', 10);
+    manager.addVersion(version, { id: fileId, name: 'report.txt' });
+    // Part 1 is stored, part 2 is in flight when the tab goes away.
+    await vi.waitFor(() => expect(item(manager, 1).uploadedBytes).toBe(CHUNK_SIZE * 2));
+    manager.detach();
+    release();
+    await vi.waitFor(() => expect(partRequests(api)).toHaveLength(5));
+
+    const reloaded = new UploadManager({ storage });
+    reloaded.attach(host);
+
+    // The finished upload is gone; the version is remembered with the file it belongs to.
+    expect(item(reloaded).status).toBe('paused');
+    // What the server holds is read again: one part, not the two that were counted as sent.
+    await vi.waitFor(() => expect(item(reloaded).uploadedBytes).toBe(CHUNK_SIZE));
+    expect(reloaded.getSnapshot()).toHaveLength(1);
+    expect(item(reloaded).fileName).toBe('report-v2.txt');
+    expect(item(reloaded).targetFileId).toBe(fileId);
+    expect(item(reloaded).targetFileName).toBe('report.txt');
+
+    expect(reloaded.provideFile(item(reloaded).id, version)).toBe(true);
+
+    await vi.waitFor(() => expect(item(reloaded).status).toBe('completed'));
+    expect(api.contentOf(fileId)).toEqual(new Uint8Array(await version.arrayBuffer()));
+    expect(api.versionIdsOf(fileId)).toHaveLength(2);
+    expect(paths(api, 'POST', '/api/v1/uploads')).toBe(2);
+  });
+
   it('works without storage', async () => {
     const api = createFakeApi([ADA], { chunkSize: CHUNK_SIZE, usedBytes: 0 });
     await api.signIn(ADA.email, ADA.password);

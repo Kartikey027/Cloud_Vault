@@ -192,3 +192,112 @@ test('creates a folder, uploads a file into it, renames, moves and deletes the f
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(contents.getByText('renamed.txt')).toBeHidden();
 });
+
+test('shares a file with a link, downloads it without an account and revokes the link', async ({ page, context, browser }) => {
+  await registerAndSignIn(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const bytes = Buffer.from('shared with whoever holds the link');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Upload' }).click(),
+  ]);
+  await chooser.setFiles({ name: NOTES_FILE_NAME, mimeType: 'text/plain', buffer: bytes });
+  await expect(page.getByRole('region', { name: 'Uploads' }).getByText('Uploaded', { exact: true })).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Folder contents' }).getByText(NOTES_FILE_NAME)).toBeVisible();
+
+  await page.getByRole('button', { name: `Share ${NOTES_FILE_NAME}` }).click();
+  const share = page.getByRole('dialog');
+  await expect(share.getByText('Not shared with anyone yet.')).toBeVisible();
+  await share.getByRole('radio', { name: 'Anyone with the link' }).check();
+  await share.getByLabel('Permission').selectOption('DOWNLOAD');
+  await share.getByRole('button', { name: 'Share', exact: true }).click();
+
+  // The token exists in this one response and is shown once.
+  const link = share.getByLabel('Share link');
+  await expect(link).toBeVisible();
+  const url = await link.inputValue();
+  expect(url).toMatch(/\/s\/[A-Za-z0-9_-]{43}$/);
+  await share.getByRole('button', { name: 'Copy link' }).click();
+  await expect(share.getByText('Link copied.')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+  await expect(share.getByRole('listitem')).toContainText('Can download');
+  await expect(share.getByRole('listitem')).toContainText('Active');
+
+  // Whoever holds the link opens it in a browser that has no account and no cookie.
+  const anonymous = await browser.newContext({ acceptDownloads: true });
+  const visitor = await anonymous.newPage();
+  const visitorErrors: Error[] = [];
+  visitor.on('pageerror', (error) => visitorErrors.push(error));
+  await visitor.goto(url);
+  await expect(visitor.getByRole('heading', { name: NOTES_FILE_NAME })).toBeVisible();
+  await expect(visitor.getByText('This link allows downloads.')).toBeVisible();
+  await expect(visitor.getByRole('link', { name: 'Sign in' })).toBeVisible();
+  const [download] = await Promise.all([
+    visitor.waitForEvent('download'),
+    visitor.getByRole('button', { name: 'Download', exact: true }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe(NOTES_FILE_NAME);
+  expect(await readFile((await download.path()) ?? '')).toEqual(bytes);
+
+  // Revoking ends it for the next request.
+  await share.getByRole('button', { name: 'Revoke access for Anyone with the link' }).click();
+  await expect(share.getByText('Revoked', { exact: true })).toBeVisible();
+  await expect(share.getByLabel('Share link')).toBeHidden();
+  await visitor.reload();
+  await expect(visitor.getByRole('heading', { name: 'This link is not available' })).toBeVisible();
+  expect(visitorErrors).toEqual([]);
+  await anonymous.close();
+});
+
+test('uploads a new version, restores an earlier one and finds both in the activity', async ({ page }) => {
+  await registerAndSignIn(page);
+  const first = Buffer.from('first draft');
+  const second = Buffer.from('second draft, a little longer');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Upload' }).click(),
+  ]);
+  await chooser.setFiles({ name: NOTES_FILE_NAME, mimeType: 'text/plain', buffer: first });
+  const uploads = page.getByRole('region', { name: 'Uploads' });
+  await expect(uploads.getByText('Uploaded', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: `Versions of ${NOTES_FILE_NAME}` }).click();
+  const versions = page.getByRole('dialog');
+  await expect(versions.getByRole('listitem')).toContainText('Version 1');
+  await expect(versions.getByRole('listitem')).toContainText('Current');
+
+  // A new version is an upload that names the file it extends; the dialog hands it to the panel.
+  const [versionChooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    versions.getByRole('button', { name: 'Upload new version' }).click(),
+  ]);
+  await versionChooser.setFiles({ name: 'notes-v2.txt', mimeType: 'text/plain', buffer: second });
+  await expect(page.getByRole('dialog')).toBeHidden();
+  const versionUpload = uploads.getByRole('listitem').filter({ hasText: `New version of ${NOTES_FILE_NAME}` });
+  await expect(versionUpload.getByText('Uploaded', { exact: true })).toBeVisible();
+  // The file keeps its name: the version was uploaded under another one.
+  await expect(page.getByRole('list', { name: 'Folder contents' }).getByText(NOTES_FILE_NAME)).toBeVisible();
+
+  await page.getByRole('button', { name: `Versions of ${NOTES_FILE_NAME}` }).click();
+  const history = page.getByRole('dialog');
+  await expect(history.getByRole('listitem')).toHaveCount(2);
+  await expect(history.getByRole('listitem').first()).toContainText('Version 2');
+  await expect(history.getByRole('listitem').first()).toContainText('Current');
+  await history.getByRole('button', { name: 'Restore version 1' }).click();
+  await expect(history.getByText('Version 1 is the current version again.')).toBeVisible();
+  await expect(history.getByRole('listitem').nth(1)).toContainText('Current');
+  await history.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: `Download ${NOTES_FILE_NAME}` }).click(),
+  ]);
+  expect(await readFile((await download.path()) ?? '')).toEqual(first);
+
+  await page.getByRole('link', { name: 'Activity' }).click();
+  const activity = page.getByRole('list', { name: 'Activity' });
+  await expect(activity.getByText('Version 1 restored')).toBeVisible();
+  await expect(activity.getByText(`Version 2 of “${NOTES_FILE_NAME}” uploaded`)).toBeVisible();
+  await expect(activity.getByText(`File “${NOTES_FILE_NAME}” uploaded`)).toBeVisible();
+});

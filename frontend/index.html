@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="CloudVault — secure file storage and sharing." />
+    <!-- The app is private and a shared link carries its token in the address: neither belongs in
+         a search index, and the token must not travel in a `Referer` header. -->
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>CloudVault</title>
   </head>

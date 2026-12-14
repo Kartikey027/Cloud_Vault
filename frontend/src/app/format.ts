@@ -28,6 +28,18 @@ export function formatDate(value: string | null): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
 }
 
+/** Formats an ISO timestamp with its time of day, for example `6 Dec 2026, 14:05`. */
+export function formatDateTime(value: string | null): string {
+  if (!value) {
+    return '';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+}
+
 /** The share of `total` that `part` is, as a whole percentage between 0 and 100. */
 export function formatPercent(part: number, total: number): string {
   if (!Number.isFinite(total) || total <= 0) {
