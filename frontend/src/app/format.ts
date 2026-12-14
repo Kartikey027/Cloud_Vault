@@ -15,3 +15,24 @@ export function formatBytes(bytes: number): string {
   const digits = unit === 0 || value >= 100 ? 0 : 1;
   return `${value.toFixed(digits).replace(/\.0$/, '')} ${UNITS[unit]}`;
 }
+
+/** Formats an ISO timestamp for display, for example `6 Dec 2026`. An unparsable value shows as nothing. */
+export function formatDate(value: string | null): string {
+  if (!value) {
+    return '';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+}
+
+/** The share of `total` that `part` is, as a whole percentage between 0 and 100. */
+export function formatPercent(part: number, total: number): string {
+  if (!Number.isFinite(total) || total <= 0) {
+    return '0%';
+  }
+  const percent = Math.round((part / total) * 100);
+  return `${Math.min(100, Math.max(0, percent))}%`;
+}

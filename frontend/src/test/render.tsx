@@ -21,7 +21,7 @@ export interface RenderedApp {
 
 /** Renders the whole app at a URL, wired to the fake API. */
 export function renderApp({ initialEntries = ['/'], api = createFakeApi() }: RenderAppOptions = {}) {
-  const client = createApiClient({ baseUrl: 'http://api.test', fetch: api.fetch });
+  const client = createApiClient({ baseUrl: 'http://api.test', fetch: api.fetch, createXhr: api.createXhr });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createMemoryRouter(routes, { initialEntries });
   const user = userEvent.setup();

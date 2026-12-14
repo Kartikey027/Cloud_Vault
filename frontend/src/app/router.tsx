@@ -33,7 +33,12 @@ export const routes: RouteObject[] = [
         children: [
           {
             element: <AppLayout />,
-            children: [{ path: 'drive', element: <DrivePage /> }],
+            children: [
+              { path: 'drive', element: <DrivePage /> },
+              // The API names the root folder `root`; the app's own address for it is `/drive`.
+              { path: 'drive/root', element: <Navigate to="/drive" replace /> },
+              { path: 'drive/:folderId', element: <DrivePage /> },
+            ],
           },
         ],
       },
