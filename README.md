@@ -8,9 +8,8 @@ source of truth. Kafka is deliberately excluded.
 > **Status:** Phases 0–11 are complete (constitution, backend foundation, identity and security,
 > drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
 > versions and recycle bin, durable background jobs, frontend foundation, drive UI and uploads).
-> See
-> [`docs/STATUS.md`](docs/STATUS.md) for the
-> current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
+> See [`docs/STATUS.md`](docs/STATUS.md) for the current handoff and
+> [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
 ## What exists today
 

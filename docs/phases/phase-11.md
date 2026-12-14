@@ -103,7 +103,8 @@ delete a file through the dialogs.
 - The end-to-end suite covers Chromium only.
 
 **Commits:** `58a3e6c` (the drive UI, the upload manager and their tests), `27919e2` (the
-Playwright tests and the `End-to-end` CI job), `18b92f4` (the result on the check run), then this
-hand-off.
+Playwright tests and the `End-to-end` CI job), `18b92f4` (the result on the check run; the suite
+fails when a test only passes on a retry), `3ae8ae7` (the hand-off documentation). CI run
+`49285243573` on `3ae8ae7` is green in all four jobs.
 
 **Next phase:** Phase 12 — Sharing/version UI (`docs/phases/phase-12.md`).

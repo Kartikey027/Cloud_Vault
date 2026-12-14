@@ -7,7 +7,7 @@
 PROJECT: CloudVault
 CURRENT PHASE: 11 — Drive UI & uploads (Phases 0–11 complete)
 PHASE STATUS: complete
-LAST VERIFIED COMMIT: 18b92f4 (CI green: backend 260 tests in both database modes; frontend check:api, lint, type-check, 137 tests, build; end-to-end 2 tests against the backend)
+LAST VERIFIED COMMIT: 3ae8ae7 (CI run 49285243573 green: backend 260 tests in both database modes; frontend check:api, lint, type-check, 137 tests, build; end-to-end 2 tests against the backend)
 CURRENT BRANCH: arena/c3d94cc9-cloud-vault
 READ FIRST: docs/PROJECT_SPEC.md, docs/ARCHITECTURE.md, docs/STATUS.md, docs/DECISIONS.md
 IMPLEMENTED: see below
@@ -163,18 +163,18 @@ browser; they were run against the real backend by the `End-to-end` job in CI.
 
 | Command | Where | Commit | Result |
 |---|---|---|---|
-| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `18b92f4` | 260 run, 0 failures, 0 errors, 0 skipped |
-| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `18b92f4` | 260 run, 0 failures, 0 errors, 0 skipped |
-| `npm run check:api` | local, CI | `18b92f4` | generated types match `openapi/cloudvault-v1.json` |
-| `npm run lint` | local, CI | `18b92f4` | 0 warnings, 0 errors (oxlint 1.97.0, type-aware, 269 rules, 62 files) |
-| `npm run typecheck` | local, CI | `18b92f4` | no errors (TypeScript 5.9.3) |
-| `npm run test` | local, CI | `18b92f4` | 9 files, 137 tests passed (Vitest 5.1.2, jsdom) |
-| `npm run build` | local, CI | `18b92f4` | built; `dist/assets/index-*.js` 407 kB (127 kB gzip) |
-| `npx playwright test --repeat-each=3` | sandbox: Chromium 158 against the Vite dev server and a stand-in API | `27919e2` | 2 tests, 6 passed |
-| `npm run test:e2e` | CI: Chromium against the backend (`dev` profile) with PostgreSQL, Redis and S3Mock | `18b92f4` | 2 tests passed |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=testcontainers` (`postgres:18-alpine` + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `3ae8ae7` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `mvn -B -ntp -f backend/pom.xml verify` | CI, `CLOUDVAULT_TEST_DB=embedded` (PostgreSQL binaries + `adobe/s3mock:5.2.3` + `redis:7.2.17-alpine3.22`) | `3ae8ae7` | 260 run, 0 failures, 0 errors, 0 skipped |
+| `npm run check:api` | local, CI | `3ae8ae7` | generated types match `openapi/cloudvault-v1.json` |
+| `npm run lint` | local, CI | `3ae8ae7` | 0 warnings, 0 errors (oxlint 1.97.0, type-aware, 269 rules, 62 files) |
+| `npm run typecheck` | local, CI | `3ae8ae7` | no errors (TypeScript 5.9.3) |
+| `npm run test` | local, CI | `3ae8ae7` | 9 files, 137 tests passed (Vitest 5.1.2, jsdom) |
+| `npm run build` | local, CI | `3ae8ae7` | built; `dist/assets/index-*.js` 407 kB (127 kB gzip) |
+| `npx playwright test --repeat-each=3` | sandbox: Chromium 158 against the Vite dev server and a stand-in API | `3ae8ae7` | 2 tests, 6 passed |
+| `npm run test:e2e` | CI: Chromium against the backend (`dev` profile) with PostgreSQL, Redis and S3Mock | `3ae8ae7` | 2 tests passed |
 
-Backend reports are the `backend-test-report (<mode>)` check runs on `18b92f4`. To reproduce
-locally: `cd backend && mvn verify`
+Backend reports are the `backend-test-report (<mode>)` check runs on `3ae8ae7` (testcontainers
+`151641071199`, embedded `151640909016`). To reproduce locally: `cd backend && mvn verify`
 (auto mode), or `CLOUDVAULT_TEST_DB=embedded mvn verify` without Docker — the object-storage and
 Redis tests are then skipped, so use Docker to reproduce the counts above. The frontend commands
 are run from `frontend/` after `npm install`.
@@ -198,9 +198,11 @@ Frontend tests: `router.test.tsx` 16, `AuthProvider.test.tsx` 6, `client.test.ts
 
 Commits of this phase: `58a3e6c` (the drive UI, the upload manager and their tests),
 `27919e2` (the Playwright tests, the `End-to-end` CI job), `18b92f4` (the end-to-end result on
-the check run; the suite fails when a test only passes on a retry). The commit that updates this
-file changes documentation only. A first CI run on `27919e2` was cancelled when `18b92f4` was
-pushed while it was still running, so the results above are those of `18b92f4`.
+the check run; the suite fails when a test only passes on a retry), `3ae8ae7` (the hand-off
+documentation). The commit that updates this file changes documentation only. CI cancels a run
+when a newer commit is pushed to the branch: the runs on `27919e2` and on `18b92f4` were
+cancelled while the backend jobs were still running, so the results above are those of the run
+on `3ae8ae7`, which differs from `18b92f4` in documentation only.
 
 ## Known bugs / risks
 
