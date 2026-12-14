@@ -5,6 +5,8 @@ import { Button } from '../../components/Button';
 import { StorageUsage } from '../../components/StorageUsage';
 import { asApiError } from '../../api/problem';
 import { useAuth } from '../../features/auth/authContext';
+import { UploadPanel } from '../../features/uploads/UploadPanel';
+import { UploadProvider } from '../../features/uploads/UploadProvider';
 
 /** The header of the signed-in app: navigation, storage usage and the account. */
 export function AppLayout() {
@@ -59,7 +61,10 @@ export function AppLayout() {
         </div>
       )}
       <main className="app__main" id="main" tabIndex={-1}>
-        <Outlet />
+        <UploadProvider>
+          <Outlet />
+          <UploadPanel />
+        </UploadProvider>
       </main>
     </div>
   );

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ApiClient } from '../../api/client';
 import { asApiError } from '../../api/problem';
+import { runSignOutHooks } from '../../app/signOutHooks';
 import { AuthContext, type AuthContextValue, type AuthStatus } from './authContext';
 import { fetchProfile, registerAccount, signInWithPassword, signOut as endServerSession } from './authApi';
 import type { Credentials, Profile, Registration } from './authApi';
@@ -86,8 +87,19 @@ export function AuthProvider({ client, children }: AuthProviderProps) {
 
   const signOut = useCallback(async () => {
     await endServerSession(client);
+    // Whatever is using the session, such as an upload, stops before the token is cleared.
+    await runSignOutHooks();
     endSession(false);
   }, [client, endSession]);
+
+  const refreshProfile = useCallback(async () => {
+    try {
+      const user = await fetchProfile(client);
+      setSession((current) => (current.status === 'authenticated' ? { ...current, user } : current));
+    } catch {
+      // What is shown stays as it is; the next request reports what is wrong.
+    }
+  }, [client]);
 
   const retry = useCallback(() => {
     setSession(LOADING);
@@ -95,8 +107,8 @@ export function AuthProvider({ client, children }: AuthProviderProps) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ ...session, expired, signIn, register, signOut, retry }),
-    [session, expired, signIn, register, signOut, retry],
+    () => ({ client, ...session, expired, signIn, register, signOut, retry, refreshProfile }),
+    [client, session, expired, signIn, register, signOut, retry, refreshProfile],
   );
 
   return <AuthContext value={value}>{children}</AuthContext>;

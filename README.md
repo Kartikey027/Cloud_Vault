@@ -5,11 +5,11 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–10 are complete (constitution, backend foundation, identity and security,
+> **Status:** Phases 0–11 are complete (constitution, backend foundation, identity and security,
 > drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
-> versions and recycle bin, durable background jobs, frontend foundation). See
-> [`docs/STATUS.md`](docs/STATUS.md) for the
-> current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
+> versions and recycle bin, durable background jobs, frontend foundation, drive UI and uploads).
+> See [`docs/STATUS.md`](docs/STATUS.md) for the current handoff and
+> [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
 ## What exists today
 
@@ -26,7 +26,9 @@ source of truth. Kafka is deliberately excluded.
 | File versions with history and restore, recycle bin with retention and purge | Done (Phase 8) |
 | Durable background jobs: PostgreSQL queue with leases and retries, cleanup, orphan reconciliation, checksum extraction, quota repair, audit rollups | Done (Phase 9) |
 | React + TypeScript SPA: routing, layout, typed API client, sign-in, registration, sign-out, session renewal | Done (Phase 10) |
-| Drive, upload, sharing and version UI, hardening, deployment | Not started (Phases 11–14) |
+| Drive UI: folder tree, breadcrumbs, grid and list views, sorting, cursor pagination, rename, move, delete, downloads | Done (Phase 11) |
+| Upload manager: per-file progress, pause, retry, resume and cancel, resume after a refresh; Playwright end-to-end tests | Done (Phase 11) |
+| Sharing and version UI, hardening, deployment | Not started (Phases 12–14) |
 
 ## Repository layout
 
@@ -148,6 +150,18 @@ npm run typecheck   # tsc -b
 npm run test        # Vitest + Testing Library
 npm run build       # type-check and production build
 ```
+
+The end-to-end tests drive a real browser against the running backend, so start the
+infrastructure and the backend first (see [Quick start](#quick-start)), then:
+
+```bash
+cd frontend
+npx playwright install chromium   # once
+npm run test:e2e                  # Playwright; starts the dev server itself
+```
+
+The `End-to-end` job in CI does the same: Compose for PostgreSQL, Redis and S3Mock, the backend
+in the `dev` profile, then the suite.
 
 `src/api/schema.d.ts` is generated from [`openapi/cloudvault-v1.json`](openapi/cloudvault-v1.json),
 which is exported from the running API and checked by the backend build. After an API change,

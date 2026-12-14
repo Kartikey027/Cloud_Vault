@@ -20,6 +20,10 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 frontend/coverage/
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/.playwright/
 npm-debug.log*
 yarn-error.log*
 

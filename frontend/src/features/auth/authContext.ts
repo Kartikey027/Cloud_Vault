@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { ApiClient } from '../../api/client';
 import type { Credentials, Profile, Registration } from './authApi';
 
 export type AuthStatus =
@@ -11,6 +12,8 @@ export type AuthStatus =
   | 'unavailable';
 
 export interface AuthContextValue {
+  /** The API client that owns the session. */
+  client: ApiClient;
   status: AuthStatus;
   /** The signed-in user. Set only while `status` is `authenticated`. */
   user: Profile | null;
@@ -26,6 +29,8 @@ export interface AuthContextValue {
   signOut(): Promise<void>;
   /** Tries to establish the session again. */
   retry(): void;
+  /** Loads the profile and its quota again, for example after an upload changed them. */
+  refreshProfile(): Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
