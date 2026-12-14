@@ -14,7 +14,7 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --fail-on-flaky-tests",
     "gen:api": "openapi-typescript ../openapi/cloudvault-v1.json -o src/api/schema.d.ts",
     "check:api": "openapi-typescript ../openapi/cloudvault-v1.json -o src/api/schema.d.ts --check"
   },
