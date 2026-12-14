@@ -5,9 +5,9 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–9 are complete (constitution, backend foundation, identity and security,
+> **Status:** Phases 0–10 are complete (constitution, backend foundation, identity and security,
 > drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
-> versions and recycle bin, durable background jobs). See
+> versions and recycle bin, durable background jobs, frontend foundation). See
 > [`docs/STATUS.md`](docs/STATUS.md) for the
 > current handoff and [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
@@ -25,7 +25,8 @@ source of truth. Kafka is deliberately excluded.
 | User shares and link shares, live permission checks, audited sharing actions | Done (Phase 7) |
 | File versions with history and restore, recycle bin with retention and purge | Done (Phase 8) |
 | Durable background jobs: PostgreSQL queue with leases and retries, cleanup, orphan reconciliation, checksum extraction, quota repair, audit rollups | Done (Phase 9) |
-| Frontend, deployment | Not started (Phases 10–14) |
+| React + TypeScript SPA: routing, layout, typed API client, sign-in, registration, sign-out, session renewal | Done (Phase 10) |
+| Drive, upload, sharing and version UI, hardening, deployment | Not started (Phases 11–14) |
 
 ## Repository layout
 
@@ -35,9 +36,11 @@ source of truth. Kafka is deliberately excluded.
 │   ├── src/main/java/com/cloudvault/
 │   ├── src/main/resources/db/migration/   Flyway migrations (V1–V7)
 │   └── src/test/java/                      Unit tests (*Test) and integration tests (*IT)
-├── frontend/                     React + TypeScript SPA (Phase 10)
+├── frontend/                     React + TypeScript SPA (Vite); `src/api/schema.d.ts` is generated
+├── openapi/
+│   └── cloudvault-v1.json        OpenAPI document exported from the running API
 ├── infra/
-│   └── docker-compose.yml        Local PostgreSQL and Redis
+│   └── docker-compose.yml        Local PostgreSQL, Redis and S3Mock
 ├── docs/
 │   ├── PROJECT_SPEC.md           Product and process contract
 │   ├── ARCHITECTURE.md           How the system is built
@@ -52,6 +55,7 @@ source of truth. Kafka is deliberately excluded.
 
 - JDK 21
 - Maven 3.9+
+- Node.js 22.22 or newer with npm — for the frontend
 - Docker — optional. It is needed for the local PostgreSQL / Redis / object store, for the
   Testcontainers test mode and for the object-storage and Redis tests; the `embedded` database
   mode runs without it and those tests are then skipped.
@@ -73,6 +77,14 @@ mvn spring-boot:run
 - Health: <http://localhost:8080/actuator/health>
 - OpenAPI document: <http://localhost:8080/v3/api-docs>
 - Swagger UI: <http://localhost:8080/swagger-ui.html>
+
+```bash
+# 4. Run the frontend, from the repository root
+#    (http://localhost:5173; /api is proxied to http://localhost:8080)
+cd frontend
+npm install
+npm run dev
+```
 
 The `dev` profile uses a development-only JWT secret. Production (`prod` profile) requires
 `CLOUDVAULT_DB_URL`, `CLOUDVAULT_DB_USER`, `CLOUDVAULT_DB_PASSWORD` and `CLOUDVAULT_JWT_SECRET`.
@@ -125,6 +137,23 @@ The same matrix runs in CI on every push.
 
 Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
 clear message rather than failing.
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run lint        # oxlint, with the type-aware rules
+npm run typecheck   # tsc -b
+npm run test        # Vitest + Testing Library
+npm run build       # type-check and production build
+```
+
+`src/api/schema.d.ts` is generated from [`openapi/cloudvault-v1.json`](openapi/cloudvault-v1.json),
+which is exported from the running API and checked by the backend build. After an API change,
+copy the export from the failing backend test report (or `backend/target/openapi.json`) over the
+committed document and run `npm run gen:api`; `npm run check:api` fails when the generated file is
+out of date. The frontend job in CI runs all of the commands above.
 
 ## Implemented API (Phases 1–9)
 
