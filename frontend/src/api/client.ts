@@ -93,6 +93,12 @@ async function withRefreshLock(operation: () => Promise<boolean>): Promise<boole
   return locks ? locks.request(REFRESH_LOCK, operation) : operation();
 }
 
+/** One page of a keyset-paginated listing: how many rows, and where the page continues. */
+export interface PageParams {
+  limit: number;
+  cursor?: string | null;
+}
+
 export interface ApiResult<T> {
   data?: T;
   error?: unknown;

@@ -42,6 +42,12 @@ export function AppLayout() {
           >
             My Drive
           </NavLink>
+          <NavLink
+            to="/activity"
+            className={({ isActive }) => (isActive ? 'app__nav-link app__nav-link--active' : 'app__nav-link')}
+          >
+            Activity
+          </NavLink>
         </nav>
         {user && (
           <div className="app__account">

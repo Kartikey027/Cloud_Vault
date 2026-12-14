@@ -30,6 +30,27 @@ export interface FakeApiOptions {
   maxActiveUploads?: number;
 }
 
+export type ShareResourceType = 'FILE' | 'FOLDER';
+export type SharePermission = 'VIEW' | 'DOWNLOAD';
+
+export interface SeedShare {
+  resourceType: ShareResourceType;
+  resourceId: string;
+  /** The recipient's address. Left out, or `null`, for a link that anybody can use. */
+  recipientEmail?: string | null;
+  permission: SharePermission;
+  /** When the share ends. A seeded share may already have ended, which the API would not allow. */
+  expiresAt?: string | null;
+}
+
+export interface SeedActivity {
+  action: string;
+  resourceType?: string;
+  resourceId?: string | null;
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+}
+
 export interface FakeApi {
   fetch: (input: Request) => Promise<Response>;
   /** An `XMLHttpRequest` that talks to this stand-in, for `createApiClient({ createXhr })`. */
@@ -59,6 +80,14 @@ export interface FakeApi {
   latestUploadId(): string | null;
   /** What is stored for a file, or `null` when the file has no content or does not exist. */
   contentOf(fileId: string): Uint8Array | null;
+  /** Stores a share for an owner without the checks the API makes, and returns its id and link token. */
+  seedShare(owner: string, share: SeedShare): { shareId: string; token: string | null };
+  /** Adds an event to a user's activity and returns its id. */
+  seedActivity(user: string, event: SeedActivity): string;
+  /** The version a file's downloads return. */
+  currentVersionOf(fileId: string): string | null;
+  /** The ids of a file's versions, oldest first. */
+  versionIdsOf(fileId: string): string[];
 }
 
 interface StoredUser {
@@ -112,6 +141,43 @@ interface StoredUpload {
   expiresAt: string;
 }
 
+interface StoredVersion {
+  id: string;
+  fileId: string;
+  versionNumber: number;
+  content: Bytes;
+  sha256: string;
+  contentType: string | null;
+  createdAt: string;
+}
+
+interface StoredShare {
+  id: string;
+  resourceType: ShareResourceType;
+  resourceId: string;
+  creatorId: string;
+  recipientEmail: string | null;
+  /** The link's token. The API stores only its hash; the stand-in keeps the token to resolve it. */
+  token: string | null;
+  permission: SharePermission;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  /** The order rows were stored in, which decides between rows with the same creation time. */
+  ordinal: number;
+}
+
+interface StoredActivity {
+  id: string;
+  userId: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+  ordinal: number;
+}
+
 type Entry = { kind: 'folder'; record: StoredFolder } | { kind: 'file'; record: StoredFile };
 
 /** File content as `fetch` and `Blob` accept it. */
@@ -146,6 +212,19 @@ const UPLOAD_ITEM = /^\/api\/v1\/uploads\/([^/]+)$/;
 const UPLOAD_PART = /^\/api\/v1\/uploads\/([^/]+)\/parts\/(\d+)$/;
 const UPLOAD_COMPLETE = /^\/api\/v1\/uploads\/([^/]+)\/complete$/;
 const UPLOAD_ABORT = /^\/api\/v1\/uploads\/([^/]+)\/abort$/;
+const SHARE_ITEM = /^\/api\/v1\/shares\/([^/]+)$/;
+const LINK_CHILDREN = /^\/api\/v1\/shares\/([^/]+)\/children$/;
+const LINK_DOWNLOAD = /^\/api\/v1\/shares\/([^/]+)\/download$/;
+const LINK_FILE_DOWNLOAD = /^\/api\/v1\/shares\/([^/]+)\/files\/([^/]+)\/download$/;
+const FILE_VERSIONS = /^\/api\/v1\/files\/([^/]+)\/versions$/;
+const VERSION_RESTORE = /^\/api\/v1\/files\/([^/]+)\/versions\/([^/]+)\/restore$/;
+const LINK_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DEFAULT_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+const MAX_TTL_DAYS = 365;
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
 
 function problem(status: number, code: string, detail: string, path: string, errors?: unknown[]): Response {
   return new Response(
@@ -166,6 +245,16 @@ function problem(status: number, code: string, detail: string, path: string, err
 
 function validation(path: string, errors: { field: string; message: string }[]): Response {
   return problem(400, 'validation_error', 'Request validation failed.', path, errors);
+}
+
+/** Every way a link can be dead looks the same, so a token cannot be probed for existence. */
+function linkNotFound(path: string): Response {
+  return problem(
+    404,
+    'share.not_found',
+    'The link is invalid, expired or revoked, or the shared item no longer exists.',
+    path,
+  );
 }
 
 function json(body: unknown, status = 200): Response {
@@ -249,6 +338,71 @@ function positionAfterCursor(ordered: Entry[], cursor: string, sort: string, ord
   return position === -1 ? null : position + 1;
 }
 
+/** Where a page continues: after the row the cursor names, within the listing the cursor was made for. */
+function positionAfter(ordered: readonly { id: string }[], cursor: string, scope: string): number | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(atob(cursor));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.scope !== scope || typeof parsed.id !== 'string') {
+    return null;
+  }
+  const position = ordered.findIndex((row) => row.id === parsed.id);
+  return position === -1 ? null : position + 1;
+}
+
+interface ListingPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+/** One page of a list that is already in the order its endpoint returns. */
+function pageOf<T extends { id: string }>(
+  ordered: T[],
+  cursor: string | null,
+  limit: number,
+  scope: string,
+  path: string,
+): ListingPage<T> | { problem: Response } {
+  let start = 0;
+  if (cursor !== null) {
+    const position = positionAfter(ordered, cursor, scope);
+    if (position === null) {
+      return { problem: problem(400, 'invalid_cursor', 'The cursor is not valid for this listing.', path) };
+    }
+    start = position;
+  }
+  const items = ordered.slice(start, start + limit);
+  const last = items.at(-1);
+  const nextCursor = last && start + limit < ordered.length ? btoa(JSON.stringify({ scope, id: last.id })) : null;
+  return { items, nextCursor };
+}
+
+/** The page size a listing asks for. The API caps a page instead of refusing a large one. */
+function readLimit(query: URLSearchParams, path: string): { limit: number } | { problem: Response } {
+  const raw = query.get('limit');
+  if (raw === null) {
+    return { limit: DEFAULT_PAGE_SIZE };
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    return { problem: validation(path, [{ field: 'limit', message: 'Limit must be at least 1.' }]) };
+  }
+  return { limit: Math.min(parsed, MAX_PAGE_SIZE) };
+}
+
+/** Newest first; rows stored with the same creation time stay in reverse order of storage. */
+function newestFirst(a: { createdAt: string; ordinal: number }, b: { createdAt: string; ordinal: number }): number {
+  return compare(b.createdAt, a.createdAt) || b.ordinal - a.ordinal;
+}
+
+async function sha256Hex(content: Bytes): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', content);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function openGate(after: number): Gate {
   let release: (() => void) | undefined;
   const promise = new Promise<void>((resolve) => {
@@ -277,7 +431,11 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
   const files = new Map<string, StoredFile>();
   const uploads = new Map<string, StoredUpload>();
   const objectTokens = new Map<string, string>();
+  const versions = new Map<string, StoredVersion>();
+  const shares = new Map<string, StoredShare>();
+  const activity: StoredActivity[] = [];
   const requests: RecordedRequest[] = [];
+  let sessionId: string | null = null;
   let refreshOwner: string | null = null;
   let issued = 0;
   let sequence = 0;
@@ -313,6 +471,26 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     };
     users.set(email, user);
     return user;
+  }
+
+  /** Adds an event to a user's activity, as the API's audit trail does for everything it changes. */
+  function record(
+    userId: string,
+    action: string,
+    resourceType: string,
+    resourceId: string | null,
+    metadata: Record<string, unknown>,
+  ): void {
+    activity.push({
+      id: nextId(8),
+      userId,
+      action,
+      resourceType,
+      resourceId,
+      metadata,
+      createdAt: now(),
+      ordinal: sequence,
+    });
   }
 
   function issueAccessToken(email: string): string {
@@ -386,7 +564,9 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     if (users.has(email)) {
       return problem(409, 'auth.email_taken', 'An account with this email already exists.', path);
     }
-    return profile(store({ email, password, displayName }), 201);
+    const user = store({ email, password, displayName });
+    record(user.id, 'AUTH_REGISTER', 'USER', user.id, { email: user.email });
+    return profile(user, 201);
   }
 
   function login(body: Record<string, unknown>, path: string): Response {
@@ -397,6 +577,8 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       return problem(401, 'auth.invalid_credentials', 'Invalid email or password.', path);
     }
     refreshOwner = user.email;
+    sessionId = nextId(9);
+    record(user.id, 'AUTH_LOGIN', 'USER', user.id, { sessionId });
     return authResponse(user);
   }
 
@@ -405,6 +587,7 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     if (!user) {
       return problem(401, 'auth.refresh_missing', 'The refresh token is missing.', path);
     }
+    record(user.id, 'AUTH_REFRESH', 'USER', user.id, { sessionId });
     return authResponse(user);
   }
 
@@ -455,6 +638,80 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     return upload && upload.ownerId === user.id ? upload : undefined;
   }
 
+  function liveFile(fileId: string): StoredFile | undefined {
+    const file = files.get(fileId);
+    return file && !file.deleted ? file : undefined;
+  }
+
+  function liveFolder(folderId: string): StoredFolder | undefined {
+    const folder = folders.get(folderId);
+    return folder && !folder.deleted ? folder : undefined;
+  }
+
+  function userById(userId: string): StoredUser | undefined {
+    return [...users.values()].find((user) => user.id === userId);
+  }
+
+  /** A folder and every folder above it. */
+  function folderChain(folderId: string | null): string[] {
+    const chain: string[] = [];
+    for (let current = folderId; current !== null; ) {
+      const folder = folders.get(current);
+      if (!folder) {
+        break;
+      }
+      chain.push(folder.id);
+      current = folder.parentId;
+    }
+    return chain;
+  }
+
+  function isActive(share: StoredShare): boolean {
+    return share.revokedAt === null && (share.expiresAt === null || Date.parse(share.expiresAt) > Date.now());
+  }
+
+  /** The strongest permission a user's active shares give on the items `covers` selects. */
+  function bestPermission(email: string, covers: (share: StoredShare) => boolean): SharePermission | null {
+    let best: SharePermission | null = null;
+    for (const share of shares.values()) {
+      if (share.recipientEmail !== email || !isActive(share) || !covers(share)) {
+        continue;
+      }
+      if (share.permission === 'DOWNLOAD') {
+        return 'DOWNLOAD';
+      }
+      best = 'VIEW';
+    }
+    return best;
+  }
+
+  /** The strongest permission a user holds on a file: a share on it or on any folder above it. */
+  function permissionOnFile(email: string, fileId: string): SharePermission | null {
+    const file = liveFile(fileId);
+    if (!file) {
+      return null;
+    }
+    const chain = folderChain(file.folderId);
+    return bestPermission(email, (share) =>
+      share.resourceType === 'FILE' ? share.resourceId === fileId : chain.includes(share.resourceId),
+    );
+  }
+
+  /** The strongest permission a user holds on a folder: a share on it or on any folder above it. */
+  function permissionOnFolder(email: string, folderId: string): SharePermission | null {
+    if (!liveFolder(folderId)) {
+      return null;
+    }
+    const chain = folderChain(folderId);
+    return bestPermission(email, (share) => share.resourceType === 'FOLDER' && chain.includes(share.resourceId));
+  }
+
+  /** True when a live file is inside the live subtree of a folder. */
+  function fileIsInFolder(folderId: string, fileId: string): boolean {
+    const file = liveFile(fileId);
+    return file !== undefined && liveFolder(folderId) !== undefined && folderChain(file.folderId).includes(folderId);
+  }
+
   function hasSiblingFolder(user: StoredUser, parentId: string | null, name: string, excludeId: string): boolean {
     const normalized = name.toLowerCase();
     return [...folders.values()].some(
@@ -467,10 +724,27 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     );
   }
 
+  /**
+   * Lists a folder for a caller. A folder that was shared with the caller is listed for its owner
+   * and checked on every request; a folder the caller may not see is reported exactly like one
+   * that does not exist.
+   */
   function listChildren(user: StoredUser, folderId: string | null, query: URLSearchParams, path: string): Response {
+    if (folderId === null) {
+      return childrenOf(user.id, null, query, path);
+    }
+    const folder = liveFolder(folderId);
+    if (!folder || (folder.ownerId !== user.id && permissionOnFolder(user.email, folderId) === null)) {
+      return problem(404, 'not_found', 'Folder not found.', path);
+    }
+    return childrenOf(folder.ownerId, folderId, query, path);
+  }
+
+  /** Lists a folder's children for its owner, who has already been authorised. */
+  function childrenOf(ownerId: string, folderId: string | null, query: URLSearchParams, path: string): Response {
     let folder: StoredFolder | null = null;
     if (folderId !== null) {
-      const found = ownedFolder(user, folderId);
+      const found = liveFolder(folderId);
       if (!found) {
         return problem(404, 'not_found', 'Folder not found.', path);
       }
@@ -495,11 +769,11 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     }
     const children: Entry[] = [
       ...[...folders.values()]
-        .filter((candidate) => candidate.ownerId === user.id && !candidate.deleted && candidate.parentId === folderId)
-        .map((record) => ({ kind: 'folder' as const, record })),
+        .filter((candidate) => candidate.ownerId === ownerId && !candidate.deleted && candidate.parentId === folderId)
+        .map((row) => ({ kind: 'folder' as const, record: row })),
       ...[...files.values()]
-        .filter((candidate) => candidate.ownerId === user.id && !candidate.deleted && candidate.folderId === folderId)
-        .map((record) => ({ kind: 'file' as const, record })),
+        .filter((candidate) => candidate.ownerId === ownerId && !candidate.deleted && candidate.folderId === folderId)
+        .map((row) => ({ kind: 'file' as const, record: row })),
     ];
     const ordered = orderEntries(children, sort, order);
     let start = 0;
@@ -543,6 +817,7 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       deleted: false,
     };
     folders.set(folder.id, folder);
+    record(user.id, 'FOLDER_CREATED', 'FOLDER', folder.id, { name: folder.name, parentId });
     return json(folderDto(folder), 201);
   }
 
@@ -589,6 +864,12 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     if (hasSiblingFolder(user, parentId, name, folder.id)) {
       return problem(409, 'folder.name.duplicate', 'A folder with this name already exists in the destination folder.', path);
     }
+    if (name !== folder.name) {
+      record(user.id, 'FOLDER_RENAMED', 'FOLDER', folder.id, { oldName: folder.name, newName: name });
+    }
+    if (parentId !== folder.parentId) {
+      record(user.id, 'FOLDER_MOVED', 'FOLDER', folder.id, { oldParentId: folder.parentId, newParentId: parentId });
+    }
     folder.name = name;
     folder.parentId = parentId;
     folder.updatedAt = now();
@@ -622,11 +903,18 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
         folder.deleted = true;
       }
     }
+    let fileCount = 0;
     for (const file of files.values()) {
       if (file.ownerId === user.id && file.folderId !== null && removed.has(file.folderId)) {
         file.deleted = true;
+        fileCount += 1;
       }
     }
+    record(user.id, 'FOLDER_DELETED', 'FOLDER', folderId, {
+      name: folders.get(folderId)?.name ?? '',
+      folders: removed.size,
+      files: fileCount,
+    });
     return noContent();
   }
 
@@ -647,6 +935,9 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       if ('problem' in read) {
         return read.problem;
       }
+      if (read.name !== file.displayName) {
+        record(user.id, 'FILE_RENAMED', 'FILE', file.id, { oldName: file.displayName, newName: read.name });
+      }
       file.displayName = read.name;
     }
     if (hasFolder) {
@@ -655,6 +946,9 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       }
       if (body.folderId !== null && !ownedFolder(user, body.folderId)) {
         return problem(404, 'not_found', 'Folder not found.', path);
+      }
+      if (body.folderId !== file.folderId) {
+        record(user.id, 'FILE_MOVED', 'FILE', file.id, { oldFolderId: file.folderId, newFolderId: body.folderId });
       }
       file.folderId = body.folderId;
     }
@@ -667,15 +961,35 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     if (!file) {
       return problem(404, 'not_found', 'File not found.', path);
     }
+    record(user.id, 'FILE_DELETED', 'FILE', file.id, { name: file.displayName, folderId: file.folderId });
     file.deleted = true;
     return noContent();
   }
 
+  /**
+   * Issues a download URL. The owner may always download. Anybody else needs an active share with
+   * download permission on the file or on a folder above it: a share that only allows viewing is
+   * refused, and no share at all is reported exactly like a file that does not exist.
+   */
   function download(user: StoredUser, fileId: string, path: string): Response {
-    const file = ownedFile(user, fileId);
+    const file = liveFile(fileId);
     if (!file) {
       return problem(404, 'not_found', 'File not found.', path);
     }
+    if (file.ownerId !== user.id) {
+      const permission = permissionOnFile(user.email, fileId);
+      if (permission === null) {
+        return problem(404, 'not_found', 'File not found.', path);
+      }
+      if (permission !== 'DOWNLOAD') {
+        return problem(403, 'share.download_not_allowed', 'Your share on this file does not allow downloads.', path);
+      }
+    }
+    return issueDownload(file, path);
+  }
+
+  /** Issues the URL for a file the caller has already been authorised for. */
+  function issueDownload(file: StoredFile, path: string): Response {
     if (!file.content) {
       return problem(409, 'file.no_content', 'The file has no uploaded content.', path);
     }
@@ -698,7 +1012,8 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     if (!file?.content || token === null || objectTokens.get(token) !== fileId) {
       return problem(404, 'not_found', 'The requested resource does not exist.', path);
     }
-    return new Response(new Blob([file.content]), {
+    // The bytes themselves: a `Blob` of the page's realm is not a body this environment's `Response` takes.
+    return new Response(new Uint8Array(file.content), {
       status: 200,
       headers: {
         'Content-Type': file.contentType ?? 'application/octet-stream',
@@ -801,6 +1116,13 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       expiresAt: '2026-01-02T00:00:00Z',
     };
     uploads.set(upload.id, upload);
+    record(user.id, 'UPLOAD_STARTED', 'UPLOAD', upload.id, {
+      name: upload.fileName,
+      folderId: upload.folderId,
+      targetFileId: upload.targetFileId,
+      size: upload.size,
+      partCount: upload.partCount,
+    });
     return json(uploadDto(upload), 201);
   }
 
@@ -906,13 +1228,37 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     }
     const updatedAt = now();
     const versionId = nextId(4);
+    const sha256 = await sha256Hex(content);
     const target = upload.targetFileId ? ownedFile(user, upload.targetFileId) : undefined;
+    if (upload.targetFileId !== null && !target) {
+      // The file this version belongs to is gone: nothing is stored and the session has failed.
+      upload.state = 'FAILED';
+      record(user.id, 'UPLOAD_FAILED', 'UPLOAD', upload.id, { reason: 'target_file_missing' });
+      return problem(409, 'upload.target_file_missing', 'The file this version belongs to no longer exists.', path);
+    }
     if (target) {
+      const versionNumber = nextVersionNumber(target.id);
+      versions.set(versionId, {
+        id: versionId,
+        fileId: target.id,
+        versionNumber,
+        content,
+        sha256,
+        contentType: upload.contentType,
+        createdAt: updatedAt,
+      });
       target.content = content;
       target.contentType = upload.contentType;
       target.currentVersionId = versionId;
       target.updatedAt = updatedAt;
       upload.fileId = target.id;
+      record(user.id, 'FILE_VERSION_UPLOADED', 'FILE', target.id, {
+        name: target.displayName,
+        size: upload.size,
+        versionId,
+        versionNumber,
+        uploadSessionId: upload.id,
+      });
     } else {
       const file: StoredFile = {
         id: nextId(2),
@@ -928,7 +1274,23 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
         content,
       };
       files.set(file.id, file);
+      versions.set(versionId, {
+        id: versionId,
+        fileId: file.id,
+        versionNumber: 1,
+        content,
+        sha256,
+        contentType: upload.contentType,
+        createdAt: updatedAt,
+      });
       upload.fileId = file.id;
+      record(user.id, 'FILE_UPLOADED', 'FILE', file.id, {
+        name: upload.fileName,
+        folderId: upload.folderId,
+        size: upload.size,
+        versionId,
+        uploadSessionId: upload.id,
+      });
     }
     upload.state = 'COMPLETED';
     const stored = upload.fileId ? files.get(upload.fileId) : undefined;
@@ -947,7 +1309,351 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       return problem(409, 'upload.finalizing', 'The upload is being finalized and can no longer be aborted.', path);
     }
     upload.state = 'ABORTED';
+    record(user.id, 'UPLOAD_ABORTED', 'UPLOAD', upload.id, { reason: 'client' });
     return noContent();
+  }
+
+  // ---- Sharing --------------------------------------------------------------------------------
+
+  function resourceName(type: ShareResourceType, id: string): string | null {
+    return type === 'FILE' ? (liveFile(id)?.displayName ?? null) : (liveFolder(id)?.name ?? null);
+  }
+
+  function shareDto(share: StoredShare, name: string) {
+    return {
+      id: share.id,
+      resourceType: share.resourceType,
+      resourceId: share.resourceId,
+      resourceName: name,
+      kind: share.token === null ? 'USER' : 'LINK',
+      recipientEmail: share.recipientEmail,
+      permission: share.permission,
+      createdAt: share.createdAt,
+      expiresAt: share.expiresAt,
+      revokedAt: share.revokedAt,
+    };
+  }
+
+  function insertShare(creatorId: string, input: SeedShare): StoredShare {
+    const id = nextId(5);
+    const recipient = input.recipientEmail ?? null;
+    const share: StoredShare = {
+      id,
+      resourceType: input.resourceType,
+      resourceId: input.resourceId,
+      creatorId,
+      recipientEmail: recipient === null ? null : recipient.trim().toLowerCase(),
+      token: recipient === null ? `link-${String(sequence).padStart(38, '0')}` : null,
+      permission: input.permission,
+      createdAt: now(),
+      expiresAt: input.expiresAt ?? null,
+      revokedAt: null,
+      ordinal: sequence,
+    };
+    shares.set(share.id, share);
+    return share;
+  }
+
+  /** Only the owner of an item can share it. A link's token is returned once and never again. */
+  function createShare(user: StoredUser, body: Record<string, unknown>, path: string): Response {
+    const resourceType = body.resourceType;
+    const resourceId = typeof body.resourceId === 'string' ? body.resourceId : '';
+    if (resourceType !== 'FILE' && resourceType !== 'FOLDER') {
+      return validation(path, [{ field: 'resourceType', message: "must be 'FILE' or 'FOLDER'." }]);
+    }
+    const permission = body.permission;
+    if (permission !== 'VIEW' && permission !== 'DOWNLOAD') {
+      return validation(path, [{ field: 'permission', message: "must be 'VIEW' or 'DOWNLOAD'." }]);
+    }
+    const owned = resourceType === 'FILE' ? ownedFile(user, resourceId) : ownedFolder(user, resourceId);
+    if (!owned) {
+      return problem(404, 'not_found', resourceType === 'FILE' ? 'File not found.' : 'Folder not found.', path);
+    }
+    const name = resourceName(resourceType, resourceId) ?? '';
+
+    const link = body.recipientEmail === undefined || body.recipientEmail === null;
+    let expiresAt: string | null = null;
+    if (body.expiresAt !== undefined && body.expiresAt !== null) {
+      const requested = typeof body.expiresAt === 'string' ? Date.parse(body.expiresAt) : Number.NaN;
+      const nowMs = Date.now();
+      if (Number.isNaN(requested)) {
+        return validation(path, [{ field: 'expiresAt', message: 'must be a valid date-time.' }]);
+      }
+      if (requested <= nowMs) {
+        return validation(path, [{ field: 'expiresAt', message: 'Expiration must be in the future.' }]);
+      }
+      if (requested > nowMs + MAX_TTL_MS) {
+        return validation(path, [
+          { field: 'expiresAt', message: `Expiration must be at most ${MAX_TTL_DAYS} days from now.` },
+        ]);
+      }
+      expiresAt = new Date(requested).toISOString();
+    } else if (link) {
+      // A link always ends. A share with a person lasts until it is revoked.
+      expiresAt = new Date(Date.now() + DEFAULT_LINK_TTL_MS).toISOString();
+    }
+
+    let recipientEmail: string | null = null;
+    if (!link) {
+      const raw = typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().toLowerCase() : '';
+      if (!EMAIL.test(raw) || raw.length > 254) {
+        return validation(path, [{ field: 'recipientEmail', message: 'Recipient must be a valid email address.' }]);
+      }
+      if (raw === user.email) {
+        return validation(path, [{ field: 'recipientEmail', message: 'An item cannot be shared with yourself.' }]);
+      }
+      const existing = [...shares.values()].find(
+        (share) =>
+          share.resourceType === resourceType &&
+          share.resourceId === resourceId &&
+          share.recipientEmail === raw &&
+          share.revokedAt === null,
+      );
+      if (existing) {
+        if (isActive(existing)) {
+          return problem(409, 'share.already_exists', 'This item is already shared with that user.', path);
+        }
+        // Expired but never revoked: the row is retired so that the new share can take its place.
+        existing.revokedAt = now();
+      }
+      recipientEmail = raw;
+    }
+
+    const share = insertShare(user.id, { resourceType, resourceId, recipientEmail, permission, expiresAt });
+    record(user.id, 'SHARE_CREATED', 'SHARE', share.id, {
+      resourceType,
+      resourceId,
+      kind: link ? 'LINK' : 'USER',
+      recipientEmail,
+      permission,
+      expiresAt,
+    });
+    return json({ share: shareDto(share, name), token: share.token }, 201);
+  }
+
+  /** Every share the caller created for one item, newest first. Only the item's owner may ask. */
+  function listOwnShares(user: StoredUser, query: URLSearchParams, path: string): Response {
+    const resourceType = query.get('resourceType');
+    const resourceId = query.get('resourceId') ?? '';
+    if (resourceType !== 'FILE' && resourceType !== 'FOLDER') {
+      return validation(path, [{ field: 'resourceType', message: "must be 'FILE' or 'FOLDER'." }]);
+    }
+    const owned = resourceType === 'FILE' ? ownedFile(user, resourceId) : ownedFolder(user, resourceId);
+    if (!owned) {
+      return problem(404, 'not_found', resourceType === 'FILE' ? 'File not found.' : 'Folder not found.', path);
+    }
+    const name = resourceName(resourceType, resourceId) ?? '';
+    const own = [...shares.values()]
+      .filter(
+        (share) =>
+          share.creatorId === user.id && share.resourceType === resourceType && share.resourceId === resourceId,
+      )
+      .toSorted(newestFirst);
+    return json(own.map((share) => shareDto(share, name)));
+  }
+
+  /** Revokes a share the caller created. Revoking twice is not an error and is recorded once. */
+  function revokeShare(user: StoredUser, shareId: string, path: string): Response {
+    const share = shares.get(shareId);
+    if (!share || share.creatorId !== user.id) {
+      return problem(404, 'not_found', 'Share not found.', path);
+    }
+    if (share.revokedAt === null) {
+      share.revokedAt = now();
+      record(user.id, 'SHARE_REVOKED', 'SHARE', share.id, {
+        resourceType: share.resourceType,
+        resourceId: share.resourceId,
+      });
+    }
+    return noContent();
+  }
+
+  /** The share a link token stands for, when the token is well formed, known and still active. */
+  function activeLink(token: string): StoredShare | null {
+    if (!LINK_TOKEN.test(token)) {
+      return null;
+    }
+    for (const share of shares.values()) {
+      if (share.token === token) {
+        return isActive(share) ? share : null;
+      }
+    }
+    return null;
+  }
+
+  function resolveLink(token: string, path: string): Response {
+    const share = activeLink(token);
+    const owner = share ? userById(share.creatorId) : undefined;
+    if (!share || !owner) {
+      return linkNotFound(path);
+    }
+    if (share.resourceType === 'FILE') {
+      const file = liveFile(share.resourceId);
+      if (!file) {
+        return linkNotFound(path);
+      }
+      const version = file.currentVersionId === null ? undefined : versions.get(file.currentVersionId);
+      return json({
+        shareId: share.id,
+        resourceType: 'FILE',
+        resourceId: file.id,
+        name: file.displayName,
+        permission: share.permission,
+        expiresAt: share.expiresAt,
+        ownerDisplayName: owner.displayName,
+        size: version?.content.length ?? null,
+        contentType: version?.contentType ?? null,
+      });
+    }
+    const folder = liveFolder(share.resourceId);
+    if (!folder) {
+      return linkNotFound(path);
+    }
+    return json({
+      shareId: share.id,
+      resourceType: 'FOLDER',
+      resourceId: folder.id,
+      name: folder.name,
+      permission: share.permission,
+      expiresAt: share.expiresAt,
+      ownerDisplayName: owner.displayName,
+      size: null,
+      contentType: null,
+    });
+  }
+
+  /** Lists a folder reached through a link. Only a folder link has children. */
+  function linkChildren(token: string, query: URLSearchParams, path: string): Response {
+    const share = activeLink(token);
+    const folder = share?.resourceType === 'FOLDER' ? liveFolder(share.resourceId) : undefined;
+    if (!share || !folder) {
+      return linkNotFound(path);
+    }
+    return childrenOf(folder.ownerId, folder.id, query, path);
+  }
+
+  /** Issues a download URL for a file reached through a link: the linked file, or one inside the linked folder. */
+  function linkDownload(token: string, fileId: string | null, path: string): Response {
+    const share = activeLink(token);
+    if (!share) {
+      return linkNotFound(path);
+    }
+    let file: StoredFile | undefined;
+    if (share.resourceType === 'FILE') {
+      if (fileId !== null && fileId !== share.resourceId) {
+        return linkNotFound(path);
+      }
+      file = liveFile(share.resourceId);
+    } else {
+      if (fileId === null || !fileIsInFolder(share.resourceId, fileId)) {
+        return linkNotFound(path);
+      }
+      file = liveFile(fileId);
+    }
+    if (!file) {
+      return linkNotFound(path);
+    }
+    if (share.permission !== 'DOWNLOAD') {
+      return problem(403, 'share.download_not_allowed', 'This link does not allow downloads.', path);
+    }
+    return issueDownload(file, path);
+  }
+
+  // ---- Versions -------------------------------------------------------------------------------
+
+  function versionsOf(fileId: string): StoredVersion[] {
+    return [...versions.values()].filter((version) => version.fileId === fileId);
+  }
+
+  function nextVersionNumber(fileId: string): number {
+    return versionsOf(fileId).reduce((highest, version) => Math.max(highest, version.versionNumber), 0) + 1;
+  }
+
+  function versionDto(version: StoredVersion, current: boolean) {
+    return {
+      id: version.id,
+      versionNumber: version.versionNumber,
+      sizeBytes: version.content.length,
+      sha256: version.sha256,
+      contentType: version.contentType,
+      createdAt: version.createdAt,
+      current,
+    };
+  }
+
+  /**
+   * The versions of one file, newest first. The owner may always read them; anybody else needs an
+   * active share on the file or on a folder above it.
+   */
+  function listVersions(user: StoredUser, fileId: string, query: URLSearchParams, path: string): Response {
+    const limit = readLimit(query, path);
+    if ('problem' in limit) {
+      return limit.problem;
+    }
+    const file = liveFile(fileId);
+    if (file?.ownerId !== user.id && permissionOnFile(user.email, fileId) === null) {
+      return problem(404, 'not_found', 'File not found.', path);
+    }
+    const ordered = versionsOf(fileId).toSorted((a, b) => b.versionNumber - a.versionNumber);
+    const page = pageOf(ordered, query.get('cursor'), limit.limit, `versions:${fileId}`, path);
+    if ('problem' in page) {
+      return page.problem;
+    }
+    return json({
+      items: page.items.map((version) => versionDto(version, file?.currentVersionId === version.id)),
+      nextCursor: page.nextCursor,
+    });
+  }
+
+  /** Makes an earlier version the current one. Owner-only; nothing is copied. */
+  function restoreVersion(user: StoredUser, fileId: string, versionId: string, path: string): Response {
+    const file = ownedFile(user, fileId);
+    if (!file) {
+      return problem(404, 'not_found', 'File not found.', path);
+    }
+    const version = versions.get(versionId);
+    if (!version || version.fileId !== fileId) {
+      return problem(404, 'not_found', 'Version not found.', path);
+    }
+    if (file.currentVersionId !== versionId) {
+      const previous = file.currentVersionId;
+      file.currentVersionId = versionId;
+      file.content = version.content;
+      file.contentType = version.contentType;
+      file.updatedAt = now();
+      record(user.id, 'FILE_VERSION_RESTORED', 'FILE', fileId, {
+        fromVersionId: previous,
+        toVersionId: versionId,
+        toVersionNumber: version.versionNumber,
+      });
+    }
+    return json(fileDto(file));
+  }
+
+  // ---- Activity -------------------------------------------------------------------------------
+
+  /** The caller's own audit events, newest first. */
+  function listActivity(user: StoredUser, query: URLSearchParams, path: string): Response {
+    const limit = readLimit(query, path);
+    if ('problem' in limit) {
+      return limit.problem;
+    }
+    const own = activity.filter((event) => event.userId === user.id).toSorted(newestFirst);
+    const page = pageOf(own, query.get('cursor'), limit.limit, 'activity', path);
+    if ('problem' in page) {
+      return page.problem;
+    }
+    return json({
+      items: page.items.map((event) => ({
+        id: event.id,
+        action: event.action,
+        resourceType: event.resourceType,
+        resourceId: event.resourceId,
+        metadata: event.metadata,
+        createdAt: event.createdAt,
+      })),
+      nextCursor: page.nextCursor,
+    });
   }
 
   // ---- Dispatch -------------------------------------------------------------------------------
@@ -972,7 +1678,12 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       return refresh(path);
     }
     if (method === 'POST' && path === '/api/v1/auth/logout') {
+      const user = refreshOwner ? users.get(refreshOwner) : undefined;
+      if (user) {
+        record(user.id, 'AUTH_LOGOUT', 'USER', user.id, { familyId: sessionId });
+      }
       refreshOwner = null;
+      sessionId = null;
       return noContent();
     }
 
@@ -981,12 +1692,55 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
       return object(decodeURIComponent(objectMatch[1]), url.searchParams.get('token'), path);
     }
 
+    // The endpoints of a link share need no account: the token in the path is the only thing that
+    // opens them. `received` is an authenticated endpoint and is matched before the token routes.
+    if (method === 'GET' && path.startsWith('/api/v1/shares/') && path !== '/api/v1/shares/received') {
+      const fileDownload = LINK_FILE_DOWNLOAD.exec(path);
+      if (fileDownload?.[1] && fileDownload[2]) {
+        return linkDownload(decodeURIComponent(fileDownload[1]), decodeURIComponent(fileDownload[2]), path);
+      }
+      const children = LINK_CHILDREN.exec(path);
+      if (children?.[1]) {
+        return linkChildren(decodeURIComponent(children[1]), url.searchParams, path);
+      }
+      const linkedFile = LINK_DOWNLOAD.exec(path);
+      if (linkedFile?.[1]) {
+        return linkDownload(decodeURIComponent(linkedFile[1]), null, path);
+      }
+      const resolve = SHARE_ITEM.exec(path);
+      if (resolve?.[1]) {
+        return resolveLink(decodeURIComponent(resolve[1]), path);
+      }
+    }
+
     const user = userOf(authorization);
     if (!user) {
       return problem(401, 'unauthorized', 'Authentication is required to access this resource.', path);
     }
     if (method === 'GET' && path === '/api/v1/me') {
       return profile(user);
+    }
+
+    if (method === 'POST' && path === '/api/v1/shares') {
+      return createShare(user, await readJson(input), path);
+    }
+    if (method === 'GET' && path === '/api/v1/shares') {
+      return listOwnShares(user, url.searchParams, path);
+    }
+    const shareMatch = SHARE_ITEM.exec(path);
+    if (method === 'DELETE' && shareMatch?.[1]) {
+      return revokeShare(user, decodeURIComponent(shareMatch[1]), path);
+    }
+    if (method === 'GET' && path === '/api/v1/activity') {
+      return listActivity(user, url.searchParams, path);
+    }
+    const versionsMatch = FILE_VERSIONS.exec(path);
+    if (method === 'GET' && versionsMatch?.[1]) {
+      return listVersions(user, decodeURIComponent(versionsMatch[1]), url.searchParams, path);
+    }
+    const restoreMatch = VERSION_RESTORE.exec(path);
+    if (method === 'POST' && restoreMatch?.[1] && restoreMatch[2]) {
+      return restoreVersion(user, decodeURIComponent(restoreMatch[1]), decodeURIComponent(restoreMatch[2]), path);
     }
 
     const childrenMatch = FOLDER_CHILDREN.exec(path);
@@ -1203,6 +1957,40 @@ export function createFakeApi(seed: readonly SeedUser[] = [], options: FakeApiOp
     },
     contentOf(fileId) {
       return files.get(fileId)?.content ?? null;
+    },
+    seedShare(owner, input) {
+      const user = users.get(owner.trim().toLowerCase());
+      if (!user) {
+        throw new Error(`The fake API has no user ${owner}.`);
+      }
+      const share = insertShare(user.id, input);
+      return { shareId: share.id, token: share.token };
+    },
+    seedActivity(user, event) {
+      const found = users.get(user.trim().toLowerCase());
+      if (!found) {
+        throw new Error(`The fake API has no user ${user}.`);
+      }
+      const id = nextId(8);
+      activity.push({
+        id,
+        userId: found.id,
+        action: event.action,
+        resourceType: event.resourceType ?? 'FILE',
+        resourceId: event.resourceId ?? null,
+        metadata: event.metadata ?? {},
+        createdAt: event.createdAt ?? now(),
+        ordinal: sequence,
+      });
+      return id;
+    },
+    currentVersionOf(fileId) {
+      return files.get(fileId)?.currentVersionId ?? null;
+    },
+    versionIdsOf(fileId) {
+      return versionsOf(fileId)
+        .toSorted((a, b) => a.versionNumber - b.versionNumber)
+        .map((version) => version.id);
     },
   };
 }

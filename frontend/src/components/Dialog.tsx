@@ -4,12 +4,16 @@ import { Button } from './Button';
 export interface DialogProps {
   title: string;
   description?: string;
-  /** The label of the button that submits the form. */
-  submitLabel: string;
+  /** The label of the button that submits the form. Without one the dialog only has its cancel button. */
+  submitLabel?: string;
+  /** The label of the button that closes the dialog without submitting. */
+  cancelLabel?: string;
   /** While a request is running the dialog cannot be closed and the form cannot be submitted again. */
   busy?: boolean;
   /** Keeps the submit button inactive, for a form that has nothing to submit yet. */
   submitDisabled?: boolean;
+  /** A wider dialog, for one that lists things next to its form. */
+  wide?: boolean;
   onSubmit: () => void;
   onClose: () => void;
   children?: ReactNode;
@@ -23,8 +27,10 @@ export function Dialog({
   title,
   description,
   submitLabel,
+  cancelLabel = 'Cancel',
   busy = false,
   submitDisabled = false,
+  wide = false,
   onSubmit,
   onClose,
   children,
@@ -63,7 +69,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={wide ? 'dialog dialog--wide' : 'dialog'}
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       onCancel={(event) => {
@@ -89,11 +95,13 @@ export function Dialog({
         {children}
         <div className="dialog__actions">
           <Button variant="secondary" onClick={requestClose} disabled={busy}>
-            Cancel
+            {cancelLabel}
           </Button>
-          <Button type="submit" loading={busy} disabled={submitDisabled}>
-            {submitLabel}
-          </Button>
+          {submitLabel && (
+            <Button type="submit" loading={busy} disabled={submitDisabled}>
+              {submitLabel}
+            </Button>
+          )}
         </div>
       </form>
     </dialog>

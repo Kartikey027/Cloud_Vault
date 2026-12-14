@@ -24,6 +24,10 @@ export interface UploadItem {
   readonly contentType: string | null;
   /** The folder the file goes to; `null` is the drive root. */
   readonly folderId: string | null;
+  /** The file this upload adds a version to; `null` when it creates a new file. */
+  readonly targetFileId: string | null;
+  /** That file's name, shown next to the upload. */
+  readonly targetFileName: string | null;
   readonly status: UploadStatus;
   /**
    * Whether the manager still holds the file's bytes. A reload loses them: a browser does not give
@@ -69,6 +73,8 @@ interface StoredUpload {
   lastModified: number;
   contentType: string | null;
   folderId: string | null;
+  targetFileId: string | null;
+  targetFileName: string | null;
   status: PendingStatus;
   uploadedBytes: number;
   partCount: number | null;
@@ -111,6 +117,11 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || typeof value === 'number';
 }
 
+/** A field that may be missing, because the entry was written before the field existed. */
+function isOptionalNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || isNullableString(value);
+}
+
 function isPendingStatus(value: unknown): value is PendingStatus {
   return value === 'queued' || value === 'uploading' || value === 'paused' || value === 'failed';
 }
@@ -127,6 +138,8 @@ function isStoredUpload(value: unknown): value is StoredUpload {
     typeof value.lastModified === 'number' &&
     isNullableString(value.contentType) &&
     isNullableString(value.folderId) &&
+    isOptionalNullableString(value.targetFileId) &&
+    isOptionalNullableString(value.targetFileName) &&
     isPendingStatus(value.status) &&
     typeof value.uploadedBytes === 'number' &&
     isNullableNumber(value.partCount) &&
@@ -146,6 +159,17 @@ function isAbortError(error: unknown): boolean {
 
 function storedBytes(session: UploadSession): number {
   return session.parts.reduce((total, part) => total + part.size, 0);
+}
+
+/**
+ * What the session is for, as the session tells it. A version keeps the name of the file it
+ * extends, so the session's own file name is that file's name.
+ */
+function targetOf(session: UploadSession): Pick<UploadItem, 'targetFileId' | 'targetFileName'> {
+  return {
+    targetFileId: session.targetFileId,
+    targetFileName: session.targetFileId === null ? null : session.fileName,
+  };
 }
 
 /** A session that can still take parts, or be assembled again. */
@@ -228,40 +252,55 @@ export class UploadManager {
    */
   addFiles(files: readonly File[], folderId: string | null): string[] {
     const rejected = files.filter((file) => file.size === 0).map((file) => file.name);
-    const added = files
-      .filter((file) => file.size > 0)
-      .map((file) => {
-        const id = this.createId();
-        this.files.set(id, file);
-        return {
-          id,
-          sessionId: null,
-          fileName: file.name,
-          size: file.size,
-          lastModified: file.lastModified,
-          contentType: file.type || null,
-          folderId,
-          status: 'queued' as const,
-          hasFile: true,
-          uploadedBytes: 0,
-          partCount: null,
-          chunkSize: null,
-          currentPart: null,
-          error: null,
-          requestId: null,
-        };
-      });
+    for (const file of files.filter((candidate) => candidate.size > 0)) {
+      this.enqueue(file, folderId, null);
+    }
+    return rejected;
+  }
+
+  /**
+   * Uploads a new version of a file the user owns. The file keeps its name and its place; what a
+   * download returns changes when the upload completes. Returns `false` for an empty file, which
+   * the API stores nothing for.
+   */
+  addVersion(file: File, target: { id: string; name: string }): boolean {
+    if (file.size === 0) {
+      return false;
+    }
+    this.enqueue(file, null, target);
+    return true;
+  }
+
+  private enqueue(file: File, folderId: string | null, target: { id: string; name: string } | null): void {
+    const id = this.createId();
+    this.files.set(id, file);
+    const item: UploadItem = {
+      id,
+      sessionId: null,
+      fileName: file.name,
+      size: file.size,
+      lastModified: file.lastModified,
+      contentType: file.type || null,
+      folderId,
+      targetFileId: target?.id ?? null,
+      targetFileName: target?.name ?? null,
+      status: 'queued',
+      hasFile: true,
+      uploadedBytes: 0,
+      partCount: null,
+      chunkSize: null,
+      currentPart: null,
+      error: null,
+      requestId: null,
+    };
     if (!this.host) {
       // Nobody to upload them for yet. They wait until `attach` names the user.
-      for (const item of added) {
-        this.unowned.add(item.id);
-      }
+      this.unowned.add(id);
     }
-    this.items = [...this.items, ...added];
+    this.items = [...this.items, item];
     this.save();
     this.notify();
     this.pump();
-    return rejected;
   }
 
   /** Stops an upload. A part that is being sent is abandoned; the server keeps what it received. */
@@ -391,6 +430,8 @@ export class UploadManager {
       lastModified: item.lastModified,
       contentType: item.contentType,
       folderId: item.folderId,
+      targetFileId: item.targetFileId,
+      targetFileName: item.targetFileName,
       status: item.status,
       uploadedBytes: item.uploadedBytes,
       partCount: item.partCount,
@@ -421,6 +462,8 @@ export class UploadManager {
     return parsed.filter(isStoredUpload).map((stored) =>
       // The file is gone, so nothing can be running until the user provides it again.
       Object.assign({}, stored, {
+        targetFileId: stored.targetFileId ?? null,
+        targetFileName: stored.targetFileName ?? null,
         status: stored.status === 'failed' ? 'failed' : 'paused',
         hasFile: false,
         currentPart: null,
@@ -482,6 +525,7 @@ export class UploadManager {
         chunkSize: session.chunkSize,
         partCount: session.partCount,
         uploadedBytes: storedBytes(session),
+        ...targetOf(session),
       });
       this.save();
       if (!this.isRunning(id)) {
@@ -517,12 +561,12 @@ export class UploadManager {
       this.save();
       return null;
     }
-    const session = await createUpload(client, {
-      fileName: item.fileName,
-      folderId: item.folderId,
-      size: item.size,
-      contentType: item.contentType,
-    });
+    const session = await createUpload(
+      client,
+      item.targetFileId === null
+        ? { fileName: item.fileName, folderId: item.folderId, size: item.size, contentType: item.contentType }
+        : { targetFileId: item.targetFileId, size: item.size, contentType: item.contentType },
+    );
     if (!this.find(id)) {
       // Cancelled before the session existed: it would otherwise hold quota until it expires.
       void abortUpload(client, session.id).catch(() => undefined);
@@ -655,6 +699,7 @@ export class UploadManager {
         chunkSize: session.chunkSize,
         partCount: session.partCount,
         uploadedBytes: storedBytes(session),
+        ...targetOf(session),
       });
       this.save();
       if (session.state === 'FINALIZING' && current.status !== 'failed') {

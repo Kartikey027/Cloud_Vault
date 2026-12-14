@@ -5,9 +5,10 @@ preview, version and share files. Binary objects live in object storage; metadat
 authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
 source of truth. Kafka is deliberately excluded.
 
-> **Status:** Phases 0–11 are complete (constitution, backend foundation, identity and security,
+> **Status:** Phases 0–12 are complete (constitution, backend foundation, identity and security,
 > drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
-> versions and recycle bin, durable background jobs, frontend foundation, drive UI and uploads).
+> versions and recycle bin, durable background jobs, frontend foundation, drive UI and uploads,
+> sharing and version UI).
 > See [`docs/STATUS.md`](docs/STATUS.md) for the current handoff and
 > [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
 
@@ -28,7 +29,9 @@ source of truth. Kafka is deliberately excluded.
 | React + TypeScript SPA: routing, layout, typed API client, sign-in, registration, sign-out, session renewal | Done (Phase 10) |
 | Drive UI: folder tree, breadcrumbs, grid and list views, sorting, cursor pagination, rename, move, delete, downloads | Done (Phase 11) |
 | Upload manager: per-file progress, pause, retry, resume and cancel, resume after a refresh; Playwright end-to-end tests | Done (Phase 11) |
-| Sharing and version UI, hardening, deployment | Not started (Phases 12–14) |
+| Share dialog (recipient or link, permission, expiry, revoke, copy link) and the public page a link opens | Done (Phase 12) |
+| Version history with restore and new-version upload; activity view of the account's audit trail | Done (Phase 12) |
+| Hardening, deployment | Not started (Phases 13–14) |
 
 ## Repository layout
 
@@ -162,6 +165,9 @@ npm run test:e2e                  # Playwright; starts the dev server itself
 
 The `End-to-end` job in CI does the same: Compose for PostgreSQL, Redis and S3Mock, the backend
 in the `dev` profile, then the suite.
+
+The signed-in pages are `/drive` (and `/drive/:folderId` for one folder) and `/activity`; a share
+link opens `/s/:token`, which needs no account.
 
 `src/api/schema.d.ts` is generated from [`openapi/cloudvault-v1.json`](openapi/cloudvault-v1.json),
 which is exported from the running API and checked by the backend build. After an API change,
