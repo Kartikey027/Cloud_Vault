@@ -32,12 +32,13 @@ class FolderDepthIT extends AbstractIntegrationTest {
     UUID level1 = createFolder(ada, "One", null);
     UUID level2 = createFolder(ada, "Two", level1);
     UUID level3 = createFolder(ada, "Three", level2);
-    createFolder(ada, "Four", level3);
+    UUID level4 = createFolder(ada, "Four", level3);
 
+    // "Four" is the fourth level, so a folder under it would be the fifth.
     mvc.perform(post("/api/v1/folders")
             .header(HttpHeaders.AUTHORIZATION, ada.bearer())
             .contentType(JSON)
-            .content(jsonBody(body("name", "Five", "parentId", level3))))
+            .content(jsonBody(body("name", "Five", "parentId", level4))))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.code").value("folder.too_deep"))
         .andExpect(jsonPath("$.detail").value("Folders cannot be nested more than 4 levels deep."));

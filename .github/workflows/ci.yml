@@ -156,19 +156,7 @@ jobs:
         run: docker compose -f infra/docker-compose.yml up -d --wait --wait-timeout 300
 
       - name: Start the backend
-        run: |
-          nohup mvn -B -ntp -f backend/pom.xml spring-boot:run -Dspring-boot.run.profiles=dev \
-            < /dev/null > /tmp/cloudvault-backend.log 2>&1 &
-          for attempt in $(seq 1 90); do
-            if curl -fsS http://localhost:8080/actuator/health > /dev/null 2>&1; then
-              echo "The backend is healthy after ${attempt} attempts."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "The backend did not become healthy."
-          tail -n 200 /tmp/cloudvault-backend.log
-          exit 1
+        run: bash .github/scripts/start-backend.sh
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -216,7 +204,7 @@ jobs:
       - name: Start the backend
         # The limiter is raised and the listing cache is off so that the numbers describe the
         # application and its database, not the limiter or a warm cache. The defaults these
-        # replace are listed in docs/OPERATIONS.md.
+        # replace are the per-minute limits and `cloudvault.cache.enabled` in application.yml.
         env:
           CLOUDVAULT_RATE_LIMIT_API: '100000'
           CLOUDVAULT_RATE_LIMIT_AUTH: '100000'
@@ -224,19 +212,7 @@ jobs:
           CLOUDVAULT_RATE_LIMIT_UPLOAD_PART: '100000'
           CLOUDVAULT_RATE_LIMIT_SHARE_LINK: '100000'
           CLOUDVAULT_CACHE_ENABLED: 'false'
-        run: |
-          nohup mvn -B -ntp -f backend/pom.xml spring-boot:run -Dspring-boot.run.profiles=dev \
-            < /dev/null > /tmp/cloudvault-backend.log 2>&1 &
-          for attempt in $(seq 1 90); do
-            if curl -fsS http://localhost:8080/actuator/health > /dev/null 2>&1; then
-              echo "The backend is healthy after ${attempt} attempts."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "The backend did not become healthy."
-          tail -n 200 /tmp/cloudvault-backend.log
-          exit 1
+        run: bash .github/scripts/start-backend.sh
 
       - name: Run the load test
         id: load
@@ -253,6 +229,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 .github/scripts/load_report.py --report perf/report.json --markdown perf/report.md \
+            --backend-log /tmp/cloudvault-backend.log \
             --name "load-baseline" --exit-code "${{ steps.load.outputs.exit_code }}"
 
       - name: Upload the report

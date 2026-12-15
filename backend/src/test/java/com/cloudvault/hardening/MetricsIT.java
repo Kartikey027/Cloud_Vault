@@ -60,7 +60,7 @@ class MetricsIT extends AbstractStorageIntegrationTest {
     String after = scrape(user);
     assertThat(increase(before, after, "cloudvault_uploads_completed_total")).isEqualTo(1.0);
     assertThat(increase(before, after, "cloudvault_upload_committed_bytes_total")).isEqualTo(1024.0);
-    assertThat(increase(before, after, "cloudvault_shares_created_total")).isEqualTo(1.0);
+    assertThat(increase(before, after, "cloudvault_shares_creations_total")).isEqualTo(1.0);
     assertThat(increase(before, after, "cloudvault_shares_revoked_total")).isEqualTo(1.0);
     assertThat(increase(before, after, "cloudvault_auth_signins_total", "outcome=\"success\""))
         .isEqualTo(1.0);

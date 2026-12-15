@@ -36,7 +36,10 @@ public class CloudVaultMetrics {
         .description("Bytes committed by completed uploads.")
         .baseUnit("bytes")
         .register(registry);
-    this.sharesCreated = Counter.builder("cloudvault.shares.created")
+    // Not `cloudvault.shares.created`: the Prometheus registry reserves a trailing `_created` for
+    // a counter's creation timestamp and strips it, which would export this as
+    // `cloudvault_shares_total` and hide what it counts.
+    this.sharesCreated = Counter.builder("cloudvault.shares.creations")
         .description("Shares created, with a person or as a link.")
         .register(registry);
     this.sharesRevoked = Counter.builder("cloudvault.shares.revoked")
