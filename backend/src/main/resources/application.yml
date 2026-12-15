@@ -44,7 +44,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # `prometheus` needs a token like every other non-public route (SecurityConfig).
+        include: health,info,prometheus
   health:
     redis:
       # The application degrades gracefully without Redis, so Redis must not decide readiness.
@@ -58,6 +59,10 @@ management:
   info:
     env:
       enabled: true
+  metrics:
+    tags:
+      # Every meter carries the application name, so several instances can be told apart.
+      application: ${spring.application.name}
 
 springdoc:
   api-docs:
@@ -90,6 +95,13 @@ cloudvault:
       ttl: ${CLOUDVAULT_REFRESH_TOKEN_TTL:14d}
     cors:
       allowed-origins: ${CLOUDVAULT_CORS_ALLOWED_ORIGINS:}
+    # A second line of defence against password guessing, in memory and per instance, which
+    # still works while Redis is unavailable and the rate limiter fails open.
+    sign-in-throttle:
+      enabled: ${CLOUDVAULT_SIGN_IN_THROTTLE_ENABLED:true}
+      max-failures: ${CLOUDVAULT_SIGN_IN_THROTTLE_MAX_FAILURES:5}
+      window: ${CLOUDVAULT_SIGN_IN_THROTTLE_WINDOW:10m}
+      max-entries: ${CLOUDVAULT_SIGN_IN_THROTTLE_MAX_ENTRIES:10000}
   quota:
     default-bytes: ${CLOUDVAULT_DEFAULT_QUOTA_BYTES:5368709120}
   drive:
@@ -97,6 +109,8 @@ cloudvault:
     max-page-size: 200
     max-name-length: 255
     max-search-length: 200
+    # A folder in the root is level 1. Every ancestor walk costs one level.
+    max-depth: ${CLOUDVAULT_DRIVE_MAX_DEPTH:32}
   storage:
     # Empty endpoint means AWS S3 (endpoints are derived from the region).
     endpoint: ${CLOUDVAULT_STORAGE_ENDPOINT:http://localhost:9090}

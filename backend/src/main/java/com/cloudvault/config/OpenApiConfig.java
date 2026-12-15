@@ -21,6 +21,7 @@ import java.util.Set;
 import org.springdoc.core.customizers.GlobalOpenApiCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 
 /**
  * Describes the API for the OpenAPI document served at {@code /v3/api-docs}.
@@ -48,6 +49,24 @@ public class OpenApiConfig {
 
   private static final String SCHEMA_PREFIX = "#/components/schemas/";
   private static final String PROBLEM_JSON = "application/problem+json";
+
+  /**
+   * The status each operation answers with when it succeeds, where it is not {@code 200}. The
+   * handlers build a {@code ResponseEntity} and carry no {@code @ResponseStatus}, so springdoc
+   * documents the default for all of them; this table is the single place that says what the API
+   * really does. A new handler that answers {@code 201} or {@code 204} has to be added here, and
+   * {@code OpenApiDocumentIT} fails until the committed document matches.
+   */
+  static final Map<String, String> SUCCESS_STATUS = Map.ofEntries(
+      Map.entry("POST /api/v1/auth/register", "201"),
+      Map.entry("POST /api/v1/auth/logout", "204"),
+      Map.entry("POST /api/v1/folders", "201"),
+      Map.entry("DELETE /api/v1/folders/{folderId}", "204"),
+      Map.entry("DELETE /api/v1/files/{fileId}", "204"),
+      Map.entry("POST /api/v1/shares", "201"),
+      Map.entry("DELETE /api/v1/shares/{shareId}", "204"),
+      Map.entry("POST /api/v1/uploads", "201"),
+      Map.entry("POST /api/v1/uploads/{uploadId}/abort", "204"));
 
   /**
    * Response properties that can be null. Every other property of a response schema is always
@@ -135,18 +154,42 @@ public class OpenApiConfig {
     }
 
     components.addSchemas(PROBLEM_SCHEMA, problemSchema());
-    for (PathItem path : openApi.getPaths().values()) {
-      for (Operation operation : path.readOperations()) {
-        ApiResponses responses = operation.getResponses();
-        if (responses == null || responses.containsKey("default")) {
+    for (Map.Entry<String, PathItem> path : openApi.getPaths().entrySet()) {
+      for (Map.Entry<PathItem.HttpMethod, Operation> entry
+          : path.getValue().readOperationsMap().entrySet()) {
+        ApiResponses responses = entry.getValue().getResponses();
+        if (responses == null) {
           continue;
         }
-        responses.addApiResponse("default", new ApiResponse()
-            .description("Error. Every error is a problem document (RFC 9457).")
-            .content(new Content().addMediaType(PROBLEM_JSON, new MediaType()
-                .schema(new Schema<>().$ref(SCHEMA_PREFIX + PROBLEM_SCHEMA)))));
+        applySuccessStatus(entry.getKey().name() + " " + path.getKey(), responses);
+        if (!responses.containsKey("default")) {
+          responses.addApiResponse("default", new ApiResponse()
+              .description("Error. Every error is a problem document (RFC 9457).")
+              .content(new Content().addMediaType(PROBLEM_JSON, new MediaType()
+                  .schema(new Schema<>().$ref(SCHEMA_PREFIX + PROBLEM_SCHEMA)))));
+        }
       }
     }
+  }
+
+  /**
+   * Moves the documented success response of one operation from {@code 200} to the status it
+   * answers with. {@code 204} carries no body; anything else keeps the body springdoc derived.
+   */
+  static void applySuccessStatus(String operation, ApiResponses responses) {
+    String status = SUCCESS_STATUS.get(operation);
+    ApiResponse success = responses.get("200");
+    if (status == null || success == null) {
+      return;
+    }
+    responses.remove("200");
+    if ("204".equals(status)) {
+      success.setDescription(HttpStatus.NO_CONTENT.getReasonPhrase());
+      success.setContent(null);
+    } else {
+      success.setDescription(HttpStatus.CREATED.getReasonPhrase());
+    }
+    responses.addApiResponse(status, success);
   }
 
   /** Names of the component schemas that a request body uses, directly or through another one. */

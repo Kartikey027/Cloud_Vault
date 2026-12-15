@@ -37,6 +37,10 @@ cloudvault:
     cors:
       allowed-origins:
         - http://localhost:5173
+    # Off by default so a test that fails to sign in several times is not throttled; the
+    # throttle's own test turns it on.
+    sign-in-throttle:
+      enabled: false
   quota:
     default-bytes: 1048576
   storage:

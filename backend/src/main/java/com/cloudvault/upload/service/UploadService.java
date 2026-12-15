@@ -14,6 +14,7 @@ import com.cloudvault.drive.repository.DriveQueryRepository;
 import com.cloudvault.drive.repository.FileRepository;
 import com.cloudvault.drive.repository.FolderRepository;
 import com.cloudvault.drive.service.FolderService;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import com.cloudvault.quota.QuotaService;
 import com.cloudvault.storage.ObjectKeys;
 import com.cloudvault.storage.ObjectNotFoundException;
@@ -97,6 +98,7 @@ public class UploadService {
   private final CloudVaultProperties properties;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final CloudVaultMetrics metrics;
 
   public UploadService(
       UploadSessionRepository sessions,
@@ -113,7 +115,8 @@ public class UploadService {
       UploadCoordination coordination,
       CloudVaultProperties properties,
       Clock clock,
-      TransactionTemplate tx) {
+      TransactionTemplate tx,
+      CloudVaultMetrics metrics) {
     this.sessions = sessions;
     this.parts = parts;
     this.files = files;
@@ -129,6 +132,7 @@ public class UploadService {
     this.properties = properties;
     this.clock = clock;
     this.tx = tx;
+    this.metrics = metrics;
   }
 
   // ---- Create ---------------------------------------------------------------------------------
@@ -640,6 +644,7 @@ public class UploadService {
     quota.commit(userId, session.getReservationBytes(), session.getTotalSize());
     session.markCompleted(fileId, now);
     parts.deleteBySessionId(sessionId);
+    metrics.uploadCompleted(session.getTotalSize());
     audit.record(
         userId,
         AuditAction.FILE_UPLOADED,
@@ -679,6 +684,7 @@ public class UploadService {
     quota.commit(userId, session.getReservationBytes(), session.getTotalSize());
     session.markCompleted(fileId, now);
     parts.deleteBySessionId(session.getId());
+    metrics.uploadCompleted(session.getTotalSize());
     audit.record(
         userId,
         AuditAction.FILE_VERSION_UPLOADED,
@@ -699,6 +705,7 @@ public class UploadService {
   private CommitOutcome failTargetMissing(UploadSession session, String reason, Instant now) {
     session.markFailed(reason, now);
     quota.release(session.getUserId(), session.getReservationBytes());
+    metrics.uploadFailed(reason);
     audit.record(
         session.getUserId(),
         AuditAction.UPLOAD_FAILED,
@@ -729,6 +736,7 @@ public class UploadService {
       return ids;
     });
     if (cleanup != null) {
+      metrics.uploadFailed(reason);
       abortMultipartQuietly(cleanup[0], cleanup[1]);
       deleteObjectQuietly(cleanup[0]);
       coordination.forget(sessionId);

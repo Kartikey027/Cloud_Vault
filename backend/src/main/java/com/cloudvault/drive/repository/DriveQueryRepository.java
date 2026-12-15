@@ -128,6 +128,55 @@ public class DriveQueryRepository {
     return Boolean.TRUE.equals(found);
   }
 
+  /**
+   * How many folders there are from the root down to {@code folderId}, itself included: a folder
+   * in the root has depth 1. The recursion is over {@code (id, parent_id)} pairs, so it ends even
+   * if the rows ever contained a cycle.
+   */
+  public int depthOf(UUID ownerId, UUID folderId) {
+    Integer depth = jdbc.queryForObject(
+        """
+        WITH RECURSIVE chain AS (
+            SELECT id, parent_id FROM folders WHERE id = ?::uuid AND owner_id = ?::uuid
+            UNION
+            SELECT f.id, f.parent_id FROM folders f
+                JOIN chain c ON f.id = c.parent_id
+                WHERE f.owner_id = ?::uuid
+        )
+        SELECT count(*) FROM chain
+        """,
+        Integer.class,
+        folderId,
+        ownerId,
+        ownerId);
+    return depth == null ? 0 : depth;
+  }
+
+  /**
+   * How many levels the subtree under {@code folderId} has, itself included: a folder with no
+   * subfolders has height 1. The walk stops after {@code limit} levels, which is all a depth check
+   * needs and bounds the work whatever the rows look like.
+   */
+  public int subtreeHeight(UUID ownerId, UUID folderId, int limit) {
+    Integer height = jdbc.queryForObject(
+        """
+        WITH RECURSIVE subtree AS (
+            SELECT id, 1 AS level FROM folders WHERE id = ?::uuid AND owner_id = ?::uuid
+            UNION ALL
+            SELECT f.id, s.level + 1 FROM folders f
+                JOIN subtree s ON f.parent_id = s.id
+                WHERE f.owner_id = ?::uuid AND s.level < ?
+        )
+        SELECT coalesce(max(level), 0) FROM subtree
+        """,
+        Integer.class,
+        folderId,
+        ownerId,
+        ownerId,
+        limit);
+    return height == null ? 0 : height;
+  }
+
   /** Soft-deletes {@code folderId} and every folder below it; returns the number of folders. */
   public int softDeleteFolderSubtree(UUID ownerId, UUID folderId, Instant now) {
     return jdbc.update(

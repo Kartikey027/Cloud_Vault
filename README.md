@@ -1,37 +1,62 @@
 # CloudVault
 
 CloudVault is a secure multi-user file storage and sharing service. Users upload, organise,
-preview, version and share files. Binary objects live in object storage; metadata and
-authorisation live in PostgreSQL. Redis supports short-lived coordination only — it is never the
-source of truth. Kafka is deliberately excluded.
+version and share files. File content lives in object storage; metadata and every authorisation
+decision live in PostgreSQL. Redis holds only short-lived state — a listing cache, rate-limit
+counters and upload hints — and is never the source of truth.
 
-> **Status:** Phases 0–12 are complete (constitution, backend foundation, identity and security,
-> drive metadata, object storage, upload sessions, Redis integration, sharing and permissions,
-> versions and recycle bin, durable background jobs, frontend foundation, drive UI and uploads,
-> sharing and version UI).
-> See [`docs/STATUS.md`](docs/STATUS.md) for the current handoff and
-> [`docs/PROJECT_SPEC.md`](docs/PROJECT_SPEC.md) for the full product contract.
+## What it does
 
-## What exists today
+- **Accounts** — register, sign in, sign out. Access tokens are short-lived JWTs; refresh tokens
+  are opaque, stored only as hashes and rotated on every use, with reuse detection.
+- **Drive** — a folder tree with rename, move, soft delete and a recycle bin; cursor-paginated
+  listings with folders before files and sorting; metadata search through the API.
+- **Uploads** — resumable multipart uploads with optional per-part and whole-file checksums.
+  Quota is reserved when a session starts and released if it is aborted or expires; an
+  interrupted upload continues from the parts the server already holds.
+- **Downloads** — authorised on every request, then served through a short-lived presigned URL.
+- **Sharing** — read-only shares with another user or through a link, `VIEW` or `DOWNLOAD`, with
+  an expiry and creator-only revocation. Only the SHA-256 of a link token is stored, and a
+  revoked or expired link stops working on the next request.
+- **Versions** — every upload writes an immutable version; an earlier version can be made current
+  again without copying data.
+- **Quota and activity** — quota counts every stored version, the recycle bin included. Every
+  mutation is audited and the account's activity is listed in the app.
+- **Background work** — upload cleanup, recycle-bin purge, orphan reconciliation, checksum and
+  content-type extraction, quota repair and audit rollups run from a PostgreSQL job queue with
+  leases, fencing tokens and retries.
 
-| Area | State |
+Not in scope: simultaneous document editing, end-to-end encryption with client-held keys,
+antivirus guarantees, anonymous public uploads and a global CDN. CloudVault is a modular
+monolith, not a set of microservices, and it does not use Kafka.
+
+## How it is built
+
+| Component | Responsibility |
 |---|---|
-| Constitution, ADRs, phase prompts, CI pipeline | Done (Phase 0) |
-| Spring Boot 4.2 / Java 21 backend, Flyway migrations, RFC 9457 errors, health probes, OpenAPI | Done (Phase 1) |
-| Registration, sign-in, sign-out, refresh-token rotation, `/api/v1/me`, JWT security | Done (Phase 2) |
-| Folder tree, file metadata, cursor-paginated listing, rename / move / soft delete, search, activity | Done (Phase 3) |
-| S3-compatible object storage behind `StorageProvider`, presigned URLs | Done (Phase 4) |
-| Resumable multipart uploads, quota reservation, checksums, authorised downloads | Done (Phase 5) |
-| Listing cache, rate limiting and upload coordination hints on Redis | Done (Phase 6) |
-| User shares and link shares, live permission checks, audited sharing actions | Done (Phase 7) |
-| File versions with history and restore, recycle bin with retention and purge | Done (Phase 8) |
-| Durable background jobs: PostgreSQL queue with leases and retries, cleanup, orphan reconciliation, checksum extraction, quota repair, audit rollups | Done (Phase 9) |
-| React + TypeScript SPA: routing, layout, typed API client, sign-in, registration, sign-out, session renewal | Done (Phase 10) |
-| Drive UI: folder tree, breadcrumbs, grid and list views, sorting, cursor pagination, rename, move, delete, downloads | Done (Phase 11) |
-| Upload manager: per-file progress, pause, retry, resume and cancel, resume after a refresh; Playwright end-to-end tests | Done (Phase 11) |
-| Share dialog (recipient or link, permission, expiry, revoke, copy link) and the public page a link opens | Done (Phase 12) |
-| Version history with restore and new-version upload; activity view of the account's audit trail | Done (Phase 12) |
-| Hardening, deployment | Not started (Phases 13–14) |
+| React SPA (`frontend/`) | Drive, upload manager, share and version dialogs, activity, the public link page |
+| Spring Boot modular monolith (`backend/`) | Auth, users, folders and files, upload sessions, shares, quota, audit, background jobs |
+| PostgreSQL | Authoritative metadata, permissions, quotas, upload state, versions, job queue, audit |
+| Object storage | File content: one immutable object per version, under a random opaque key |
+| Redis | Listing cache, rate limits and upload hints; disposable |
+
+**Stack:** Java 21 · Spring Boot 4.2 · Spring Security (OAuth2 resource server, JWT) · Spring
+Data JPA and JDBC · Flyway · AWS SDK for Java 2 (S3) · React 19 · TypeScript · Vite · TanStack
+Query · PostgreSQL 18 · Redis 7 · Docker Compose.
+
+The local object store is Adobe S3Mock, because MinIO's images were withdrawn. The application
+only speaks the S3 API, so any other S3-compatible service works by pointing
+`CLOUDVAULT_STORAGE_ENDPOINT` at it.
+
+### Design rules
+
+- PostgreSQL is authoritative. Redis can be lost at any time and every feature degrades.
+- No authorisation decision is cached or carried in a token; permissions are checked against the
+  current rows on each request.
+- Object keys are random and never contain a user file name; storage credentials stay on the
+  server.
+- Errors are RFC 9457 problem documents with a stable `code` and a `requestId`. Unknown request
+  fields are rejected rather than ignored.
 
 ## Repository layout
 
@@ -46,12 +71,6 @@ source of truth. Kafka is deliberately excluded.
 │   └── cloudvault-v1.json        OpenAPI document exported from the running API
 ├── infra/
 │   └── docker-compose.yml        Local PostgreSQL, Redis and S3Mock
-├── docs/
-│   ├── PROJECT_SPEC.md           Product and process contract
-│   ├── ARCHITECTURE.md           How the system is built
-│   ├── DECISIONS.md              Architecture decision records
-│   ├── STATUS.md                 Current phase and handoff notes
-│   └── phases/                   One implementation prompt per phase
 ├── .github/                      CI workflow and reporting script
 └── .env.example                  Documented environment variables (never commit .env)
 ```
@@ -93,11 +112,10 @@ npm run dev
 
 The `dev` profile uses a development-only JWT secret. Production (`prod` profile) requires
 `CLOUDVAULT_DB_URL`, `CLOUDVAULT_DB_USER`, `CLOUDVAULT_DB_PASSWORD` and `CLOUDVAULT_JWT_SECRET`.
+The backend creates the storage bucket at start-up.
 
-The backend creates the storage bucket at start-up. The Compose stack runs Adobe S3Mock because
-MinIO's images were withdrawn in September 2026 ([ADR-006](docs/DECISIONS.md)); the application
-only speaks the S3 API, so any other S3-compatible service works by pointing
-`CLOUDVAULT_STORAGE_ENDPOINT` at it.
+The signed-in pages are `/drive` (and `/drive/:folderId` for one folder) and `/activity`; a share
+link opens `/s/:token`, which needs no account.
 
 ### Try the API
 
@@ -122,60 +140,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   'http://localhost:8080/api/v1/folders/root/children?limit=50&sort=name&order=asc'
 ```
 
-## Running the tests
-
-```bash
-cd backend
-mvn verify
-```
-
-`mvn verify` runs unit tests (Surefire) and integration tests (Failsafe). Integration tests always
-run against a real PostgreSQL server:
-
-| `CLOUDVAULT_TEST_DB` | Behaviour |
-|---|---|
-| `auto` (default) | Uses Testcontainers when Docker is available, otherwise starts embedded PostgreSQL binaries. |
-| `testcontainers` | Requires Docker; runs `postgres:18-alpine` in a container. |
-| `embedded` | Never needs Docker; starts PostgreSQL binaries directly (must not run as root). |
-
-The same matrix runs in CI on every push.
-
-Tests that need object storage start an S3Mock container. Without Docker they are skipped with a
-clear message rather than failing.
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-npm run lint        # oxlint, with the type-aware rules
-npm run typecheck   # tsc -b
-npm run test        # Vitest + Testing Library
-npm run build       # type-check and production build
-```
-
-The end-to-end tests drive a real browser against the running backend, so start the
-infrastructure and the backend first (see [Quick start](#quick-start)), then:
-
-```bash
-cd frontend
-npx playwright install chromium   # once
-npm run test:e2e                  # Playwright; starts the dev server itself
-```
-
-The `End-to-end` job in CI does the same: Compose for PostgreSQL, Redis and S3Mock, the backend
-in the `dev` profile, then the suite.
-
-The signed-in pages are `/drive` (and `/drive/:folderId` for one folder) and `/activity`; a share
-link opens `/s/:token`, which needs no account.
-
-`src/api/schema.d.ts` is generated from [`openapi/cloudvault-v1.json`](openapi/cloudvault-v1.json),
-which is exported from the running API and checked by the backend build. After an API change,
-copy the export from the failing backend test report (or `backend/target/openapi.json`) over the
-committed document and run `npm run gen:api`; `npm run check:api` fails when the generated file is
-out of date. The frontend job in CI runs all of the commands above.
-
-## Implemented API (Phases 1–9)
+## API
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -184,7 +149,7 @@ out of date. The frontend job in CI runs all of the commands above.
 | `POST` | `/api/v1/auth/refresh` | Rotate the refresh token and issue a new access token |
 | `POST` | `/api/v1/auth/logout` | Revoke the session family and clear the refresh cookie (204) |
 | `GET` | `/api/v1/me` | Current profile and quota |
-| `POST` | `/api/v1/folders` | Create a folder |
+| `POST` | `/api/v1/folders` | Create a folder (201) |
 | `GET` | `/api/v1/folders/root/children` | List the drive root |
 | `GET` | `/api/v1/folders/{id}/children` | List a folder (`limit`, `cursor`, `sort`, `order`) |
 | `PATCH` | `/api/v1/folders/{id}` | Rename and/or move a folder |
@@ -214,36 +179,71 @@ out of date. The frontend job in CI runs all of the commands above.
 | `GET` | `/api/v1/shares/{token}/download` | Public: download URL for the linked file |
 | `GET` | `/api/v1/shares/{token}/files/{fileId}/download` | Public: download URL for a file inside the linked folder |
 
-All errors are returned as `application/problem+json` with a stable `code`, a `requestId` and, for
-validation failures, a list of field errors. Every response carries an `X-Request-Id` header.
+All errors are returned as `application/problem+json` with a stable `code`, a `requestId` and,
+for validation failures, a list of field errors. Every response carries an `X-Request-Id` header.
 
-A file is created by completing an upload: create a session (quota is reserved), send each part —
-through the API or straight to object storage with a presigned URL — then call `complete`. Parts
-are idempotent by part number, `complete` can be called again safely, and `GET /uploads/{id}`
-lists the parts already stored so an interrupted upload can be resumed. The details are in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8.
+A file is created by completing an upload: create a session (quota is reserved), send each part
+— through the API or straight to object storage with a presigned URL — then call `complete`.
+Parts are idempotent by part number, `complete` can be called again safely, and
+`GET /uploads/{id}` lists the parts already stored so an interrupted upload can be resumed.
 
 Sharing is read-only and checked on every request: a share names a user or carries a link token
 (only its SHA-256 is stored), `VIEW` allows listing and `DOWNLOAD` also allows downloading, and a
-share on a folder covers everything inside it. A revoked or expired share stops working on the
-next request, and a download URL is issued only after the check. The details are in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §10.
+share on a folder covers everything inside it. A download URL is issued only after the check.
 
 Every upload writes an immutable version. Sending `fileId` when creating an upload session adds a
-version to a file that already exists; `GET /files/{id}/versions` lists the history and
-`POST /files/{id}/versions/{versionId}/restore` makes an earlier version current again without
-copying anything. Deleting an item moves it to the recycle bin, where it stays restorable for
+version to a file that already exists; restoring an earlier version only moves the file's pointer.
+Deleting an item moves it to the recycle bin, where it stays restorable for
 `CLOUDVAULT_RETENTION_TRASH_TTL` (30 days by default) before the `TRASH_PURGE` background job
 purges it. Quota counts every stored version, the bin included, so deleting does not free space.
-The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §11 and
-[ADR-010](docs/DECISIONS.md#adr-010--versions-recycle-bin-and-what-counts-toward-quota).
 
-Phase 9 adds no endpoints. Periodic work — upload cleanup, the recycle-bin purge, orphan
-reconciliation, checksum and content-type extraction, quota repair and audit aggregation — is
-announced in a PostgreSQL job queue and run by a worker in the backend process. A job is claimed
-once with a lease and a fencing token, retried with backoff, and re-run if the process died while
-it was running. The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §12 and
-[ADR-011](docs/DECISIONS.md#adr-011--durable-background-jobs-a-postgresql-queue-with-leases-and-a-fencing-token).
+The SPA covers the drive, uploads, sharing, versions and activity. Search, the recycle bin and the
+list of items shared with the user are available through the API only.
+
+## Running the tests
+
+```bash
+cd backend
+mvn verify
+```
+
+`mvn verify` runs unit tests (Surefire) and integration tests (Failsafe). Integration tests always
+run against a real PostgreSQL server:
+
+| `CLOUDVAULT_TEST_DB` | Behaviour |
+|---|---|
+| `auto` (default) | Uses Testcontainers when Docker is available, otherwise starts embedded PostgreSQL binaries. |
+| `testcontainers` | Requires Docker; runs `postgres:18-alpine` in a container. |
+| `embedded` | Never needs Docker; starts PostgreSQL binaries directly (must not run as root). |
+
+The same matrix runs in CI on every push. Tests that need object storage start an S3Mock
+container; without Docker they are skipped with a clear message rather than failing.
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run lint        # oxlint, with the type-aware rules
+npm run typecheck   # tsc -b
+npm run test        # Vitest + Testing Library
+npm run build       # type-check and production build
+```
+
+The end-to-end tests drive a real browser against the running backend, so start the
+infrastructure and the backend first (see [Quick start](#quick-start)), then:
+
+```bash
+cd frontend
+npx playwright install chromium   # once
+npm run test:e2e                  # Playwright; starts the dev server itself
+```
+
+`src/api/schema.d.ts` is generated from [`openapi/cloudvault-v1.json`](openapi/cloudvault-v1.json),
+which is exported from the running API and checked by the backend build. After an API change,
+copy the export from the failing backend test report (or `backend/target/openapi.json`) over the
+committed document and run `npm run gen:api`; `npm run check:api` fails when the generated file is
+out of date.
 
 ## Configuration
 
@@ -261,7 +261,7 @@ it was running. The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
 | `CLOUDVAULT_STORAGE_PUBLIC_ENDPOINT` | (endpoint) | Address the browser uses for presigned URLs |
 | `CLOUDVAULT_STORAGE_REGION` | `us-east-1` | S3 region |
 | `CLOUDVAULT_STORAGE_BUCKET` | `cloudvault` | Bucket, created at start-up |
-| `CLOUDVAULT_STORAGE_ACCESS_KEY` / `CLOUDVAULT_STORAGE_SECRET_KEY` | `minioadmin` / `change-me` | Object-store credentials (server-side only) |
+| `CLOUDVAULT_STORAGE_ACCESS_KEY` / `CLOUDVAULT_STORAGE_SECRET_KEY` | `minioadmin` / `minioadmin` | Object-store credentials (server-side only) |
 | `CLOUDVAULT_STORAGE_PATH_STYLE` | `true` | Path-style addressing (required by most local stores) |
 | `CLOUDVAULT_STORAGE_PRESIGN_TTL` | `5m` | Lifetime of download URLs |
 | `CLOUDVAULT_UPLOAD_DEFAULT_CHUNK_SIZE` | `8388608` | Chunk size when the client does not choose one |
@@ -269,29 +269,12 @@ it was running. The details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
 | `CLOUDVAULT_UPLOAD_MAX_FILE_SIZE` | `5368709120` | Largest single upload |
 | `CLOUDVAULT_UPLOAD_SESSION_TTL` | `24h` | How long an unfinished upload holds its reservation |
 | `CLOUDVAULT_UPLOAD_MAX_ACTIVE` | `10` | Concurrent unfinished uploads per user |
-| `CLOUDVAULT_UPLOAD_PART_PRESIGN_TTL` | `15m` | Lifetime of a part-upload URL |
-| `CLOUDVAULT_UPLOAD_SWEEP_INTERVAL` | `5m` | How often the upload-cleanup job is announced |
 | `CLOUDVAULT_RETENTION_TRASH_TTL` | `30d` | How long a deleted item stays restorable before it is purged |
-| `CLOUDVAULT_RETENTION_SWEEP_INTERVAL` | `1h` | How often the recycle-bin purge job is announced |
-| `CLOUDVAULT_RETENTION_BATCH_SIZE` | `200` | Items the sweep looks at per kind and per run |
 | `CLOUDVAULT_JOBS_ENABLED` | `true` | Run the background worker and announce periodic jobs |
-| `CLOUDVAULT_JOBS_POLL_INTERVAL` | `1s` | How often the worker looks for due jobs |
-| `CLOUDVAULT_JOBS_LEASE` | `2m` | How long a claim is good for without a heartbeat |
-| `CLOUDVAULT_JOBS_MAX_ATTEMPTS` | `5` | Attempts before a job fails for good |
-| `CLOUDVAULT_JOBS_RETRY_BASE` / `CLOUDVAULT_JOBS_RETRY_MAX` | `5s` / `5m` | Backoff after a failed run, doubled per attempt |
 | `CLOUDVAULT_JOBS_ORPHAN_GRACE` | `25h` | Objects and multipart uploads younger than this are never reclaimed |
-| `CLOUDVAULT_JOBS_FINISHED_TTL` | `7d` | How long finished jobs are kept |
 | `CLOUDVAULT_SHARE_DEFAULT_LINK_TTL` | `7d` | Lifetime of a link share when the client does not choose one |
 | `CLOUDVAULT_SHARE_MAX_TTL` | `365d` | Longest expiry any share may request |
-| `CLOUDVAULT_RATE_LIMIT_SHARE_LINK` / `CLOUDVAULT_RATE_LIMIT_SHARE_LINK_WINDOW` | `120` / `1m` | Anonymous calls to the public link endpoints, by remote address |
 | `SPRING_PROFILES_ACTIVE` | `dev` | `dev`, `test` or `prod` |
 
-Redis, cache and the other rate-limit scopes are configured the same way; every variable is
-documented in [`.env.example`](.env.example).
-
-## Working with multiple agents
-
-Every agent reads `docs/PROJECT_SPEC.md`, `docs/ARCHITECTURE.md`, `docs/STATUS.md`,
-`docs/DECISIONS.md` and the prompt for its phase in `docs/phases/` before editing anything.
-Implement only the assigned phase, keep contracts stable, record design changes as ADRs, and update
-`docs/STATUS.md` at handoff. The full protocol is in `docs/PROJECT_SPEC.md` §11.
+Redis, the listing cache, the upload hints and the rate-limit scopes are configured the same way;
+every variable is documented in [`.env.example`](.env.example).

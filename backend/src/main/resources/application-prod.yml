@@ -19,6 +19,17 @@ management:
     health:
       show-details: never
       show-components: never
+      group:
+        readiness:
+          # Without object storage there is nothing to upload to or download from.
+          include: readinessState,db,storage
+
+logging:
+  structured:
+    format:
+      # One JSON object per line, with the correlation id as `requestId`. Set the variable to an
+      # empty value for plain text.
+      console: ${CLOUDVAULT_LOG_FORMAT:logstash}
 
 springdoc:
   api-docs:

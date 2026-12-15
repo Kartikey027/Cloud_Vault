@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 /** Share-link tokens must never reach a log file; share ids and other paths must stay readable. */
 class RequestPathsTest {
 
+  // A value that has the shape of a link token; it is not one. secret-scan: fixture
   private static final String TOKEN = "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789-_abc";
 
   @Test

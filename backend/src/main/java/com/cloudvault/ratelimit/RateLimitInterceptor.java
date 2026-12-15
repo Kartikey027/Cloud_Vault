@@ -3,6 +3,7 @@ package com.cloudvault.ratelimit;
 import com.cloudvault.common.ApiException;
 import com.cloudvault.config.CloudVaultProperties;
 import com.cloudvault.identity.security.AuthenticatedUser;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
@@ -30,10 +31,13 @@ public class RateLimitInterceptor implements HandlerInterceptor {
 
   private final RateLimiter limiter;
   private final CloudVaultProperties properties;
+  private final CloudVaultMetrics metrics;
 
-  public RateLimitInterceptor(RateLimiter limiter, CloudVaultProperties properties) {
+  public RateLimitInterceptor(
+      RateLimiter limiter, CloudVaultProperties properties, CloudVaultMetrics metrics) {
     this.limiter = limiter;
     this.properties = properties;
+    this.metrics = metrics;
   }
 
   @Override
@@ -54,6 +58,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
       return true;
     }
     response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(decision.retryAfterSeconds()));
+    metrics.rateLimited(scope);
     throw new ApiException(
         HttpStatus.TOO_MANY_REQUESTS,
         "rate_limited",

@@ -25,7 +25,10 @@ frontend/playwright-report/
 frontend/blob-report/
 frontend/.playwright/
 npm-debug.log*
-yarn-error.log*
+
+# Load-test reports (perf/load.py)
+perf/report.json
+perf/report.md
 
 # IDEs
 .idea/

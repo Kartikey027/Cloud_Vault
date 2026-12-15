@@ -57,6 +57,7 @@ public class FolderService {
     queries.lockOwnerTree(ownerId);
     if (parentId != null) {
       requireFolder(ownerId, parentId);
+      requireDepth(queries.depthOf(ownerId, parentId) + 1);
     }
     requireUniqueName(ownerId, parentId, normalizedName, null);
 
@@ -101,6 +102,12 @@ public class FolderService {
     // A case-only change still updates the display name; uniqueness is decided on the lower-cased form.
     boolean renamed = newName != null && !newName.equals(folder.getName());
     boolean moved = parentId.isPresent() && !Objects.equals(newParentId, folder.getParentId());
+    if (moved) {
+      // The whole subtree travels with the folder, so its height counts from the new parent.
+      int parentDepth = newParentId == null ? 0 : queries.depthOf(ownerId, newParentId);
+      int height = queries.subtreeHeight(ownerId, folderId, properties.drive().maxDepth() + 1);
+      requireDepth(parentDepth + height);
+    }
     if (renamed || moved) {
       requireUniqueName(
           ownerId,
@@ -168,6 +175,20 @@ public class FolderService {
       throw ApiException.conflict(
           "folder.name.duplicate",
           "A folder with this name already exists in the destination folder.");
+    }
+  }
+
+  /**
+   * A tree deeper than {@code cloudvault.drive.max-depth} makes every ancestor walk — listing a
+   * path, resolving a share, restoring a subtree — longer, so the limit is enforced where the tree
+   * changes, under the lock that already serialises structural edits.
+   */
+  private void requireDepth(int depth) {
+    int maxDepth = properties.drive().maxDepth();
+    if (depth > maxDepth) {
+      throw ApiException.conflict(
+          "folder.too_deep",
+          "Folders cannot be nested more than " + maxDepth + " levels deep.");
     }
   }
 

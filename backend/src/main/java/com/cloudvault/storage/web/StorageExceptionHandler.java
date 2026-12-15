@@ -1,6 +1,7 @@
 package com.cloudvault.storage.web;
 
 import com.cloudvault.common.ProblemDetails;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import com.cloudvault.storage.ObjectNotFoundException;
 import com.cloudvault.storage.StorageException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -17,6 +18,12 @@ public class StorageExceptionHandler {
 
   private static final Logger log = LoggerFactory.getLogger(StorageExceptionHandler.class);
 
+  private final CloudVaultMetrics metrics;
+
+  public StorageExceptionHandler(CloudVaultMetrics metrics) {
+    this.metrics = metrics;
+  }
+
   @ExceptionHandler(ObjectNotFoundException.class)
   public ProblemDetail handleNotFound(
       ObjectNotFoundException exception, HttpServletRequest request) {
@@ -27,6 +34,7 @@ public class StorageExceptionHandler {
 
   @ExceptionHandler(StorageException.class)
   public ProblemDetail handleUnavailable(StorageException exception, HttpServletRequest request) {
+    metrics.storageError();
     log.error(
         "Object storage failure on {} {}: {}",
         request.getMethod(),

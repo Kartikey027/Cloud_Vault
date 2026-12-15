@@ -11,7 +11,9 @@ import com.cloudvault.jobs.service.JobHandler;
 import com.cloudvault.jobs.service.JobService;
 import com.cloudvault.jobs.service.JobWorker;
 import com.cloudvault.jobs.service.LeaseLostException;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import com.cloudvault.support.AbstractIntegrationTest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -371,7 +373,7 @@ class JobQueueIT extends AbstractIntegrationTest {
   // ---- Helpers -------------------------------------------------------------------------------
 
   private JobWorker worker() {
-    return new JobWorker(jobs, List.of(handler));
+    return new JobWorker(jobs, List.of(handler), new CloudVaultMetrics(new SimpleMeterRegistry()));
   }
 
   /** Fails a job on the given attempt and returns the delay before its next run, in seconds. */
