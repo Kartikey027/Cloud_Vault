@@ -21,7 +21,8 @@ export interface DialogProps {
 
 /**
  * A modal form. The browser's own `<dialog>` supplies the focus trap, the inert background and the
- * top layer; the first field takes the focus and Escape closes the dialog.
+ * top layer; the first field takes the focus and Escape closes the dialog. When the dialog goes
+ * away the focus returns to the control that opened it, so that the keyboard goes on from there.
  */
 export function Dialog({
   title,
@@ -37,6 +38,7 @@ export function Dialog({
 }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const closing = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const descriptionId = useId();
 
@@ -44,10 +46,19 @@ export function Dialog({
   // focus to the first control inside. It throws when the dialog is already open.
   useEffect(() => {
     const dialog = ref.current;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (dialog && !dialog.open) {
       dialog.showModal();
     }
-    return () => dialog?.close();
+    return () => {
+      dialog?.close();
+      // The browser hands the focus back by itself only while the dialog is still in the page;
+      // React removes it first, so it is done here. A control that no longer exists is skipped.
+      const target = opener.current;
+      if (target && target.isConnected) {
+        target.focus();
+      }
+    };
   }, []);
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {

@@ -76,6 +76,23 @@ class RateLimitIT extends AbstractRedisIntegrationTest {
     assertThat(statuses).filteredOn(status -> status == 429).hasSize(7);
   }
 
+  @Test
+  void aRejectionIsCountedForItsScope() throws Exception {
+    TestUser user = registerAndLogin("counted@example.com");
+    for (int attempt = 0; attempt < 4; attempt++) {
+      mvc.perform(get("/api/v1/me").header(HttpHeaders.AUTHORIZATION, user.bearer()));
+    }
+
+    String body = mvc.perform(get("/actuator/prometheus")
+            .header(HttpHeaders.AUTHORIZATION, user.bearer()))
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString();
+    assertThat(body).containsPattern(
+        "cloudvault_ratelimit_rejected_total\\{[^}]*scope=\"api\"[^}]*} [1-9][0-9.]*");
+  }
+
   private List<Integer> sendTogether(List<MockHttpServletRequestBuilder> requests) throws Exception {
     ExecutorService pool = Executors.newFixedThreadPool(requests.size());
     CountDownLatch ready = new CountDownLatch(1);

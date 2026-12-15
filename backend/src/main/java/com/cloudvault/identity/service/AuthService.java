@@ -19,6 +19,7 @@ import com.cloudvault.identity.repository.AuthSessionRepository;
 import com.cloudvault.identity.repository.QuotaAccountRepository;
 import com.cloudvault.identity.repository.UserRepository;
 import com.cloudvault.identity.security.TokenHasher;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
@@ -46,6 +47,8 @@ public class AuthService {
   private final AuditService audit;
   private final CloudVaultProperties properties;
   private final Clock clock;
+  private final SignInThrottle throttle;
+  private final CloudVaultMetrics metrics;
   private final String dummyPasswordHash;
 
   public AuthService(
@@ -56,7 +59,9 @@ public class AuthService {
       JwtService jwtService,
       AuditService audit,
       CloudVaultProperties properties,
-      Clock clock) {
+      Clock clock,
+      SignInThrottle throttle,
+      CloudVaultMetrics metrics) {
     this.users = users;
     this.quotas = quotas;
     this.sessions = sessions;
@@ -65,6 +70,8 @@ public class AuthService {
     this.audit = audit;
     this.properties = properties;
     this.clock = clock;
+    this.throttle = throttle;
+    this.metrics = metrics;
     // Compared against when the email is unknown, so that sign-in timing does not
     // reveal whether an account exists.
     this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
@@ -103,17 +110,29 @@ public class AuthService {
   @Transactional
   public AuthResult login(LoginRequest request, ClientInfo client) {
     String email = Emails.normalize(request.email());
+    long retryAfter = throttle.retryAfterSeconds(email, client.ipAddress());
+    if (retryAfter > 0) {
+      // The same answer for a known and for an unknown address, so it reveals nothing.
+      metrics.signIn("throttled");
+      throw ApiException.tooManyRequests(
+          "auth.too_many_attempts",
+          "Too many failed sign-in attempts. Try again in " + retryAfter + " seconds.",
+          retryAfter);
+    }
     Optional<User> found = users.findByEmail(email);
     String hash = found.map(User::getPasswordHash).orElse(dummyPasswordHash);
     boolean passwordMatches =
         PasswordPolicy.isWithinBcryptLimit(request.password())
             && passwordEncoder.matches(request.password(), hash);
     if (found.isEmpty() || !passwordMatches) {
+      throttle.recordFailure(email, client.ipAddress());
+      metrics.signIn("invalid_credentials");
       throw ApiException.unauthorized("auth.invalid_credentials", "Invalid email or password.");
     }
 
     User user = found.get();
     if (!user.isActive()) {
+      metrics.signIn("account_unavailable");
       throw ApiException.forbidden("auth.account_unavailable", "This account is not available for sign-in.");
     }
 
@@ -121,6 +140,8 @@ public class AuthService {
     sessions.deleteExpiredForUser(user.getId(), now);
     NewSession created = newSession(user.getId(), UUID.randomUUID(), now, client);
     sessions.save(created.session());
+    throttle.recordSuccess(email, client.ipAddress());
+    metrics.signIn("success");
     audit.record(user.getId(), AuditAction.AUTH_LOGIN, AuditResourceType.USER, user.getId(),
         Map.of("sessionId", created.session().getId().toString()));
     return buildResult(user, created.rawToken());

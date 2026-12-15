@@ -5,12 +5,14 @@ import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -21,7 +23,8 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  * <p>Everything is closed by default. Only the sign-in endpoints, the health probes, the OpenAPI
  * document and the share-link endpoints are public; every other route needs a valid access token. CSRF is disabled because the
  * API authenticates with the {@code Authorization} header rather than a cookie; the two endpoints
- * that do read a cookie are protected by {@code SameSite} and the CORS allowlist.
+ * that do read a cookie are protected by {@code SameSite} and the CORS allowlist. The metrics
+ * endpoint needs a token like everything else that is not listed as public.
  */
 @Configuration
 public class SecurityConfig {
@@ -34,6 +37,17 @@ public class SecurityConfig {
       "/v3/api-docs/**",
       "/swagger-ui.html",
       "/swagger-ui/**"
+  };
+
+  /**
+   * Operational data: never anonymous. Any signed-in account may read it, which is enough for a
+   * single-operator deployment; a deployment that scrapes metrics from another network should move
+   * the management endpoints to their own port instead.
+   */
+  static final String[] METRICS_PATHS = {
+      "/actuator/prometheus",
+      "/actuator/metrics",
+      "/actuator/metrics/**"
   };
 
   static final String[] PUBLIC_POST_PATHS = {
@@ -71,8 +85,20 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.POST, PUBLIC_POST_PATHS).permitAll()
             .requestMatchers(HttpMethod.GET, "/api/v1/shares/received").authenticated()
             .requestMatchers(HttpMethod.GET, PUBLIC_SHARE_GET_PATHS).permitAll()
+            .requestMatchers(METRICS_PATHS).authenticated()
             .requestMatchers(PUBLIC_PATHS).permitAll()
             .anyRequest().authenticated())
+        .headers(headers -> headers
+            // Stated here rather than left to the defaults, because a response that carries a
+            // link token, a problem document or a file name must never be framed, sniffed,
+            // used as a referrer or kept in a shared cache. Strict-Transport-Security stays at
+            // its default: one year, subdomains included, and only ever on a request that
+            // arrived over TLS.
+            .contentTypeOptions(Customizer.withDefaults())
+            .cacheControl(Customizer.withDefaults())
+            .frameOptions(frame -> frame.deny())
+            .referrerPolicy(referrer -> referrer.policy(
+                ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
         .oauth2ResourceServer(oauth2 -> oauth2
             .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter))
             .authenticationEntryPoint(authenticationEntryPoint)

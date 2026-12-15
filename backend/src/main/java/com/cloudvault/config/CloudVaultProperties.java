@@ -30,7 +30,8 @@ public record CloudVaultProperties(
   public record Security(
       @NotNull @Valid Jwt jwt,
       @NotNull @Valid RefreshCookie refreshCookie,
-      @NotNull @Valid Cors cors) {}
+      @NotNull @Valid Cors cors,
+      @NotNull @Valid SignInThrottle signInThrottle) {}
 
   public record Jwt(
       @NotBlank String secret,
@@ -46,13 +47,29 @@ public record CloudVaultProperties(
 
   public record Cors(List<String> allowedOrigins) {}
 
+  /**
+   * Failed sign-in attempts allowed per e-mail address and source address within {@code window}
+   * before further attempts are refused; {@code maxEntries} bounds how many callers are tracked
+   * (see {@code SignInThrottle}).
+   */
+  public record SignInThrottle(
+      boolean enabled,
+      @Positive int maxFailures,
+      @NotNull Duration window,
+      @Positive int maxEntries) {}
+
   public record Quota(@Positive long defaultBytes) {}
 
+  /**
+   * Listing and naming limits. {@code maxDepth} is how many levels of folders a tree may have; a
+   * folder in the root is level 1.
+   */
   public record Drive(
       @Positive int defaultPageSize,
       @Positive int maxPageSize,
       @Positive int maxNameLength,
-      @Positive int maxSearchLength) {}
+      @Positive int maxSearchLength,
+      @Positive int maxDepth) {}
 
   /**
    * Object storage (Phase 4). {@code endpoint} is empty for AWS S3, where the SDK derives the

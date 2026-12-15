@@ -107,6 +107,28 @@ class OpenApiConfigTest {
   }
 
   @Test
+  void anOperationThatAnswers201Or204IsDocumentedWithThatStatus() {
+    OpenAPI openApi = document();
+    OpenApiConfig.describeResponses(openApi);
+
+    ApiResponses register = openApi.getPaths().get("/api/v1/auth/register").getPost().getResponses();
+    assertThat(register).containsOnlyKeys("201", "default");
+    assertThat(register.get("201").getDescription()).isEqualTo("Created");
+    assertThat(register.get("201").getContent().get("*/*").getSchema().get$ref())
+        .isEqualTo(REF + "MeResponse");
+
+    ApiResponses revoke =
+        openApi.getPaths().get("/api/v1/shares/{shareId}").getDelete().getResponses();
+    assertThat(revoke).containsOnlyKeys("204", "default");
+    assertThat(revoke.get("204").getDescription()).isEqualTo("No Content");
+    assertThat(revoke.get("204").getContent()).isNull();
+
+    // An operation that answers 200 is left alone.
+    assertThat(openApi.getPaths().get("/api/v1/me").getGet().getResponses())
+        .containsOnlyKeys("200", "default");
+  }
+
+  @Test
   void anExistingDefaultResponseIsNotReplaced() {
     OpenAPI openApi = document();
     openApi.getPaths().get("/api/v1/me").getGet().getResponses()
@@ -154,6 +176,9 @@ class OpenApiConfigTest {
         .requestBody(new RequestBody().content(
             new Content().addMediaType("application/json", new MediaType().schema(reference("BothDto")))))
         .responses(ok(reference("BothDto")));
+    Operation revokeShare = new Operation()
+        .operationId("revokeShare")
+        .responses(ok(null));
 
     return new OpenAPI()
         .components(new Components().schemas(schemas))
@@ -161,7 +186,8 @@ class OpenApiConfigTest {
             .addPathItem("/api/v1/me", new PathItem().get(me))
             .addPathItem("/api/v1/auth/register", new PathItem().post(register))
             .addPathItem("/api/v1/uploads/{uploadId}/complete", new PathItem().post(complete))
-            .addPathItem("/api/v1/echo", new PathItem().post(echo)));
+            .addPathItem("/api/v1/echo", new PathItem().post(echo))
+            .addPathItem("/api/v1/shares/{shareId}", new PathItem().delete(revokeShare)));
   }
 
   private static ApiResponses ok(Schema<?> body) {

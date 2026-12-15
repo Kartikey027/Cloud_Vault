@@ -21,6 +21,7 @@ import com.cloudvault.drive.service.FileDownloadService;
 import com.cloudvault.identity.domain.User;
 import com.cloudvault.identity.repository.UserRepository;
 import com.cloudvault.identity.security.AuthenticatedUser;
+import com.cloudvault.metrics.CloudVaultMetrics;
 import com.cloudvault.sharing.domain.Share;
 import com.cloudvault.sharing.domain.SharePermission;
 import com.cloudvault.sharing.domain.ShareResourceType;
@@ -67,6 +68,7 @@ public class ShareService {
   private final DriveListingService listingService;
   private final FileDownloadService downloadService;
   private final Clock clock;
+  private final CloudVaultMetrics metrics;
 
   public ShareService(
       ShareRepository shares,
@@ -79,7 +81,8 @@ public class ShareService {
       CloudVaultProperties properties,
       DriveListingService listingService,
       FileDownloadService downloadService,
-      Clock clock) {
+      Clock clock,
+      CloudVaultMetrics metrics) {
     this.shares = shares;
     this.queries = queries;
     this.folders = folders;
@@ -91,6 +94,7 @@ public class ShareService {
     this.listingService = listingService;
     this.downloadService = downloadService;
     this.clock = clock;
+    this.metrics = metrics;
   }
 
   @Transactional
@@ -151,6 +155,7 @@ public class ShareService {
             "recipientEmail", recipientEmail,
             "permission", request.permission().name(),
             "expiresAt", expiresAt));
+    metrics.shareCreated();
     return new CreateShareResponse(ShareDto.of(share, resourceName), token);
   }
 
@@ -171,6 +176,7 @@ public class ShareService {
         AuditService.metadata(
             "resourceType", share.getResourceType().name(),
             "resourceId", share.getResourceId()));
+    metrics.shareRevoked();
   }
 
   /** Every share the caller created for one item, newest first. Only the item's owner may ask. */
