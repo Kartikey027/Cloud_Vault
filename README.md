@@ -1,6 +1,6 @@
 # CloudVault
 
-[Try the browser demo](https://cloudvault-ks027.vercel.app) · The preview stores sample data in memory and resets on refresh. Run the API locally to test persistence and cross-user sharing.
+[Open CloudVault](https://cloudvault-ks027.vercel.app) · Use sample files only. Each demo account has 20 MiB of space with a 10 MiB limit per file. The API may take a minute to wake up.
 
 CloudVault is a file drive built with Java 21, Spring Boot, React and TypeScript. You can resume an interrupted upload, restore an earlier version or share a file through an expiring link.
 
