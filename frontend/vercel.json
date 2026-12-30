@@ -1,0 +1,4 @@
+{
+  "buildCommand": "VITE_PREVIEW=true npm run build",
+  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+}
