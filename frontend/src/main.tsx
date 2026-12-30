@@ -17,7 +17,7 @@ async function previewClient() {
   const { createFakeApi } = await import('./test/fakeApi');
   const { makeFolder, makeFile } = await import('./test/seed');
   const user = { email: 'preview@example.com', password: crypto.randomUUID(), displayName: 'Guest' };
-  const local = createFakeApi([user], { quotaBytes: 20971520, maxFileSize: 10485760 });
+  const local = createFakeApi([user], { usedBytes: 0, quotaBytes: 20971520, maxFileSize: 10485760 });
   await local.signIn(user.email, user.password);
   const folder = await makeFolder(local, user, 'Project notes');
   await makeFolder(local, user, 'Invoices');

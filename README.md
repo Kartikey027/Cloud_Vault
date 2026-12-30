@@ -1,5 +1,7 @@
 # CloudVault
 
+[Try the browser demo](https://cloudvault-ks027.vercel.app) · The preview stores sample data in memory and resets on refresh. Run the API locally to test persistence and cross-user sharing.
+
 CloudVault is a file drive built with Java 21, Spring Boot, React and TypeScript. You can resume an interrupted upload, restore an earlier version or share a file through an expiring link.
 
 [OpenAPI specification](openapi/cloudvault-v1.json) · [Local services](infra/docker-compose.yml) · [Performance tests](perf/)
